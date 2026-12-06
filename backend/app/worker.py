@@ -12,6 +12,7 @@ from .ingestion import extract_page
 from .llm_extraction import assist_headers
 from .models import documents, extractions, jobs, pages, versions
 from .security import purge_expired_authentication
+from .storage import read_pdf, uses_supabase
 from .workflows import run_one_workflow
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,10 @@ def run_one_job() -> bool:
         done = set(db.scalars(select(pages.c.page_number)
                              .where(pages.c.version_id == version, pages.c.warning.is_(None))))
         try:
-            with pymupdf.open(STORAGE / job["storage_key"]) as pdf:
+            key = job["storage_key"]
+            pdf = (pymupdf.open(stream=read_pdf(key), filetype="pdf") if uses_supabase()
+                   else pymupdf.open(STORAGE / key))
+            with pdf:
                 for page in pdf:
                     number = page.number + 1
                     if number in done:

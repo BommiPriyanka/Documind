@@ -32,3 +32,32 @@ Use the Vite preset and `frontend` as the project root. Once the API has a real 
 ```
 
 Keeping the API under the Vercel origin preserves the browser's session cookies and the PDF viewer's same-origin requests. In the deployed app, verify secure cookies, digital and scanned PDF upload, worker completion, login throttling behind the proxy, and reopening a PDF after restarting the services. Back up the PDF volume alongside the PostgreSQL database and test restoring both before uploading real finance documents.
+
+## Render single-service digital PDF demo
+
+For the existing Render Web Service, use the repository root and `deploy/Dockerfile`. Set
+`PORT=8004` and the health check path to `/api/v1/ready`. Set these variables in Render:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Supabase Session pooler PostgreSQL URI with the `postgresql+psycopg://` scheme and `sslmode=require` |
+| `DOCUMIND_SECURE_COOKIE` | `1` |
+| `DOCUMIND_STORAGE_BACKEND` | `supabase` |
+| `SUPABASE_URL` | HTTPS project origin, without a trailing path |
+| `SUPABASE_STORAGE_BUCKET` | Name of your private PDF bucket |
+| `SUPABASE_STORAGE_KEY` | Server-side Supabase secret or legacy service-role key |
+| `DOCUMIND_PROCESSING_MODE` | `inline` |
+
+Keep the Data API disabled and the PDF bucket private. The storage key and database URL belong on Render.
+Apply Alembic migrations from a trusted shell connected to the same database before starting Render,
+and provision the first account there if needed. Point the Vercel rewrite above to the Render HTTPS origin.
+
+In this mode the API saves original PDFs in the bucket and extracts text before returning from an
+upload. It accepts digital PDFs up to 5 MiB and 10 pages, including new versions. The standalone demo
+does not run queued search indexing, automated workflows, or OCR. Local mode continues to use the private
+directory and worker when these variables are unset. If you reuse a database with documents originally
+uploaded to your Mac, copy their original PDFs to the private bucket under the same storage keys before
+trying to view them through Render.
+
+After deployment, sign in on the Vercel site, upload the synthetic digital invoice, check its page text,
+refresh, and open the original PDF. Verify the object in Supabase Storage and the page rows in the Table Editor.

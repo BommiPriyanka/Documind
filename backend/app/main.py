@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from alembic.script import ScriptDirectory
@@ -24,9 +25,9 @@ from .access import (Role, accept, invite, list_access_events, list_invitations,
 from .accounts import passwords
 from .answers import answer
 from .database import STORAGE, Session
-from .extraction import read_extraction
+from .extraction import read_extraction, save_extraction
 from .indexing import enqueue_index
-from .ingestion import MAX_BYTES, validate_pdf
+from .ingestion import INLINE_LIMIT_BYTES, INLINE_LIMIT_PAGES, MAX_BYTES, MAX_PAGES, digital_pages, validate_pdf
 from .integrity import audit, correct, corrections_for, document_activity, effective_fields, effective_items, line_key, retry_processing
 from .matching_repository import create_comparison, existing, suggestions
 from .models import (WORKFLOW_STATES, documents, indexing_jobs, jobs, matching_results, memberships,
@@ -38,7 +39,7 @@ from .reconciliation import comparison_csv
 from .reviews import (answer_question, ask_analyst, assign_case, case_query, dashboard_counts,
                       participants, record_decision, request_case, saved_case)
 from .security import RequestBodyLimit, clear_account_window, reserve_login
-from .storage import write_pdf
+from .storage import delete_pdf, read_pdf, uses_supabase, write_pdf
 
 app = FastAPI(title="DocuMind AI")
 PREFIX = "/api/v1"
@@ -225,27 +226,35 @@ def upload_revision(request: Request, document_id: PathId, file: UploadFile = Fi
 
 
 def store_upload(request, current, file, *, kind=None, document_id=None):
-    data = file.file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise HTTPException(413, "PDF size exceeds 20 MiB.")
+    mode = os.getenv("DOCUMIND_PROCESSING_MODE", "worker")
+    if mode not in {"worker", "inline"}:
+        raise HTTPException(503, "PDF processing is unavailable.")
+    inline = mode == "inline"
+    byte_limit = INLINE_LIMIT_BYTES if inline else MAX_BYTES
+    data = file.file.read(byte_limit + 1)
+    if len(data) > byte_limit:
+        raise HTTPException(413, f"PDF size exceeds {byte_limit // (1024 * 1024)} MiB.")
     try:
-        page_count = validate_pdf(data)
+        page_count = validate_pdf(data, max_pages=INLINE_LIMIT_PAGES if inline else MAX_PAGES)
+        extracted_pages = digital_pages(data) if inline else []
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     org = current["organization_id"]
     digest = hashlib.sha256(data).hexdigest()
     key = uuid4().hex + ".pdf"
     wrote_file = False
+    status = "ready" if inline else "queued"
     revision = document_id is not None
     original_name = (file.filename or "").replace("\\", "/").split("/")[-1]
     filename = "".join(character for character in original_name if character.isprintable()).strip()[:255] or "document.pdf"
     try:
         with Session.begin() as db:
             if revision:
-                owner = db.scalar(select(documents.c.id).where(
+                owner = db.scalar(select(documents.c.kind).where(
                     documents.c.id == document_id, documents.c.organization_id == org).with_for_update())
                 if owner is None:
                     raise HTTPException(404, "Document not found.")
+                kind = owner
                 number = db.scalar(select(func.max(versions.c.version)).where(versions.c.document_id == document_id)) + 1
             else:
                 document_id = db.scalar(documents.insert().values(
@@ -256,14 +265,21 @@ def store_upload(request, current, file, *, kind=None, document_id=None):
                 filename=filename,
                 storage_key=key, sha256=digest, size_bytes=len(data), page_count=page_count,
             ).returning(versions.c.id))
-            db.execute(jobs.insert().values(version_id=version_id, status="queued", attempts=0))
+            db.execute(jobs.insert().values(version_id=version_id, status=status, attempts=int(inline)))
+            if inline:
+                db.execute(pages.insert(), [dict(row, version_id=version_id) for row in extracted_pages])
+                save_extraction(db, version_id, kind, extracted_pages)
+                enqueue_index(db, version_id)
             audit(db, current, document_id, version_id, "revision_uploaded" if revision else "document_uploaded",
                   version_id, request.state.request_id)
             write_pdf(key, data)
             wrote_file = True
     except IntegrityError as exc:
         if wrote_file:
-            (STORAGE / key).unlink(missing_ok=True)
+            try:
+                delete_pdf(key)
+            except OSError:
+                request_log.warning("Could not clean up a PDF after rollback request_id=%s", request.state.request_id)
         with Session() as db:
             existing = db.execute(select(versions.c.document_id, versions.c.id, versions.c.version)
                                   .where(versions.c.organization_id == org, versions.c.sha256 == digest)).first()
@@ -277,7 +293,7 @@ def store_upload(request, current, file, *, kind=None, document_id=None):
         # A dropped connection during commit can leave its outcome unknown.
         # Keep the file until PostgreSQL can confirm it is unreferenced.
         raise HTTPException(503, "Could not confirm the upload. Check the library before retrying.") from exc
-    return {"id": document_id, "version_id": version_id, "version": number, "status": "queued"}
+    return {"id": document_id, "version_id": version_id, "version": number, "status": status}
 
 
 @app.get(PREFIX + "/documents/{document_id}")
@@ -305,7 +321,19 @@ def download(document_id: PathId, version_id: PathId, current=Depends(actor)):
             versions.c.document_id == document_id, versions.c.id == version_id,
             versions.c.organization_id == current["organization_id"],
         )).mappings().first()
-    if row is None or not (STORAGE / row["storage_key"]).is_file():
+    if row is None:
+        raise HTTPException(404, "PDF not found.")
+    try:
+        if uses_supabase():
+            data = read_pdf(row["storage_key"])
+            return Response(data, media_type="application/pdf", headers={
+                "Content-Disposition": "inline; filename*=UTF-8''" + quote(row["filename"], safe=""),
+            })
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "PDF not found.") from exc
+    except OSError as exc:
+        raise HTTPException(503, "Private storage is unavailable.") from exc
+    if not (STORAGE / row["storage_key"]).is_file():
         raise HTTPException(404, "PDF not found.")
     return FileResponse(STORAGE / row["storage_key"], media_type="application/pdf",
                         filename=row["filename"], content_disposition_type="inline")

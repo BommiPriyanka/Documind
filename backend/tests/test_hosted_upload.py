@@ -1,0 +1,76 @@
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import storage
+from app.accounts import create_account
+from app.database import engine
+from app.main import app
+
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
+
+
+def test_hosted_upload_processes_digital_text_and_protects_original(monkeypatch):
+    if not engine.url.database.startswith("documind_test_"):
+        pytest.skip("Select a fresh migrated documind_test_* PostgreSQL database.")
+    for key, value in {
+        "DOCUMIND_STORAGE_BACKEND": "supabase", "DOCUMIND_PROCESSING_MODE": "inline",
+        "SUPABASE_URL": "https://storage.example.test", "SUPABASE_STORAGE_BUCKET": "private",
+        "SUPABASE_STORAGE_KEY": "synthetic-test-credential",
+    }.items():
+        monkeypatch.setenv(key, value)
+    objects = {}
+    reject_writes = False
+
+    def fake_storage(request):
+        assert request.headers["Authorization"] == "Bearer synthetic-test-credential"
+        key = request.url.path.rsplit("/", 1)[-1]
+        if request.method == "POST":
+            if reject_writes:
+                return httpx.Response(503)
+            assert request.url.path.startswith("/storage/v1/object/private/")
+            objects[key] = request.content
+            return httpx.Response(200)
+        assert request.method == "GET"
+        assert request.url.path.startswith("/storage/v1/object/authenticated/private/")
+        return httpx.Response(200, content=objects[key])
+
+    with httpx.Client(transport=httpx.MockTransport(fake_storage)) as remote:
+        monkeypatch.setattr(storage.httpx, "request", remote.request)
+        headers = {"X-DocuMind-Request": "1"}
+        with TestClient(app, headers=headers) as analyst, TestClient(app, headers=headers) as other:
+            for client, name in ((analyst, "Owner"), (other, "Other")):
+                auth = {"email": f"hosted-{name.lower()}@example.test", "password": "synthetic-upload-only"}
+                create_account(auth["email"], auth["password"], "Hosted Test " + name, "analyst")
+                assert client.post("/api/v1/auth/sign-in", json=auth).status_code == 200
+
+            def upload(fixture, kind):
+                data = (FIXTURES / fixture).read_bytes()
+                return analyst.post("/api/v1/documents", data={"kind": kind},
+                                    files={"file": (fixture, data, "application/pdf")})
+
+            reject_writes = True
+            assert upload("INV-1001-digital.pdf", "invoice").status_code == 503
+            assert analyst.get("/api/v1/documents").json()["items"] == []
+            reject_writes = False
+
+            uploaded = upload("INV-1001-digital.pdf", "invoice")
+            assert uploaded.status_code == 201, uploaded.text
+            document = uploaded.json()
+            assert document["status"] == "ready"
+            path = f"/api/v1/documents/{document['id']}"
+            detail = analyst.get(path).json()
+            assert detail["pages"][1]["method"] == "native"
+            assert "12000" in detail["pages"][1]["text"]
+            assert detail["extraction"]["fields"]["document_number"] == "INV-1001"
+            pdf = path + f"/versions/{document['version_id']}/pdf"
+            assert other.get(pdf).status_code == 404
+            assert analyst.get(pdf).content == (FIXTURES / "INV-1001-digital.pdf").read_bytes()
+            assert upload("INV-1001-digital.pdf", "invoice").status_code == 409
+
+            scanned = upload("PO-9001-scanned.pdf", "purchase_order")
+            assert scanned.status_code == 422
+            assert "needs OCR" in scanned.json()["detail"]
+            assert len(objects) == 1
