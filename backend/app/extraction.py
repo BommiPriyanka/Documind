@@ -23,6 +23,8 @@ NUMBER_LABELS = {
     "invoice": re.compile(rf"^(?:tax\s+)?invoice(?:\s+(?:number|no\.?|id))?\s*(?:#\s*:?|:|-)?\s*({IDENTIFIER})(?=\s|$)", re.I),
     "purchase_order": re.compile(rf"^(?:purchase\s+order|PO)(?:\s+(?:number|no\.?|id))?\s*[:#]?\s*({IDENTIFIER})(?=\s|$)", re.I),
 }
+INVOICE_NUMBER_HEADING = re.compile(r"(?:tax\s+)?invoice\s+(?:number|no\.?|id|#)\s*[:=]?", re.I)
+INVOICE_NUMBER_VALUE = re.compile(IDENTIFIER, re.I)
 PO_REFERENCE = re.compile(rf"^(?:purchase\s+order|PO)(?:\s+(?:reference|number|no\.?|id))?\s*[:#]?\s*({IDENTIFIER})(?=\s|$)", re.I)
 LABELED = {
     "issue_date": r"(?:invoice|issue|order|purchase order) date|date (?:of issue|issued)|date",
@@ -243,6 +245,15 @@ def extract(kind, page_rows, *, assist=None):
                         next_line, re.I,
                     ):
                         vendor_headers.append((next_line, next_line, page, method))
+            elif kind == "invoice" and index + 1 < len(lines):
+                positions = [column for column, cell in enumerate(cells) if INVOICE_NUMBER_HEADING.fullmatch(cell)]
+                if len(positions) == 1:
+                    value_line = lines[index + 1]
+                    values = table_cells(value_line.strip())
+                    if len(values) == len(cells):
+                        value = values[positions[0]]
+                        if INVOICE_NUMBER_VALUE.fullmatch(value):
+                            capture("document_number", value, (raw_line + "\n" + value_line).strip(), page, method)
             reference = PO_REFERENCE.match(source) if kind == "invoice" else None
             if reference:
                 capture("po_reference", reference[1], source, page, method)

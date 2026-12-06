@@ -1,5 +1,8 @@
 from decimal import Decimal
 
+import pymupdf
+
+from app.ingestion import digital_pages
 from app.extraction import extract, parse_amount
 
 
@@ -112,3 +115,31 @@ def test_currency_symbols_grouping_and_signed_amounts():
     assert parse_amount("$ 15.50") == Decimal("15.50")
     unknown, _, _ = extract("invoice", [{"page_number": 1, "method": "native", "text": "Total: $15.50"}])
     assert "currency" not in unknown
+
+
+def test_invoice_number_below_tabular_header_in_digital_pdf():
+    with pymupdf.open() as document:
+        page = document.new_page()
+        for x, label, value in (
+            (50, "INVOICE NUMBER", "NS-2026-014"),
+            (175, "ISSUE DATE", "06 Dec 2026"),
+            (290, "DUE DATE", "05 Jan 2027"),
+            (405, "PAYMENT TERMS", "Net 30"),
+        ):
+            page.insert_text((x, 75), label)
+            page.insert_text((x, 92), value)
+        rows = digital_pages(document.tobytes())
+    fields, evidence, _ = extract("invoice", rows)
+    assert fields["document_number"] == "NS-2026-014"
+    citation = next(entry for entry in evidence if entry["field"] == "document_number")
+    assert citation["page_number"] == 1
+    assert "INVOICE NUMBER" in citation["source_text"]
+    assert citation["source_text"] in rows[0]["text"]
+
+
+def test_invoice_number_table_does_not_take_value_from_misaligned_row():
+    fields, _, _ = extract("invoice", [{
+        "page_number": 1, "method": "native",
+        "text": "INVOICE NUMBER | ISSUE DATE | PAYMENT TERMS\n06 Dec 2026 | Net 30",
+    }])
+    assert "document_number" not in fields
