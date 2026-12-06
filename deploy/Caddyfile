@@ -1,0 +1,9 @@
+{$DOCUMIND_API_HOST} {
+    handle /api/v1/* {
+        reverse_proxy api:8004
+    }
+
+    handle {
+        respond 404
+    }
+}

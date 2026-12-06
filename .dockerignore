@@ -7,3 +7,9 @@ dist/
 private/
 *.sqlite*
 *.log
+.git/
+**/.env
+**/.env.*
+**/__pycache__/
+**/node_modules/
+**/dist/

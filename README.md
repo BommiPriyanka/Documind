@@ -302,3 +302,5 @@ On a processed invoice or purchase order, open **Correct extracted data or view 
 To include delivery evidence, open an invoice and choose **Compare with PO**, select the PO, and enable **Include a goods receipt**. Enter the receipt reference, date, and cumulative delivered quantity for each PO line in that line's unit of measure. The saved three-way comparison shows ordered, billed, and received quantities. Billing above recorded delivery creates a review finding. Receipt quantities are entered by the analyst from the goods receipt.
 
 Choose **Export CSV** on a saved comparison to download its findings, source-page references, finance decisions available at export time, and receipt quantities when present.
+
+For the Vercel frontend and a separately hosted Docker API and worker, see the [deployment guide](docs/deployment.md).

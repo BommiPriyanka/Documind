@@ -1,0 +1,62 @@
+x-app: &app
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  image: documind-backend:local
+  environment:
+    DATABASE_URL: "${DATABASE_URL:?Set the PostgreSQL connection URL}"
+    DOCUMIND_STORAGE: /var/lib/documind/pdfs
+    DOCUMIND_SECURE_COOKIE: "1"
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *app
+    restart: unless-stopped
+    volumes:
+      - pdfs:/var/lib/documind/pdfs
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8004/api/v1/ready', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    volumes:
+      - pdfs:/var/lib/documind/pdfs
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOCUMIND_API_HOST: "${DOCUMIND_API_HOST:?Set the API DNS hostname}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pdfs:
+  tls:
