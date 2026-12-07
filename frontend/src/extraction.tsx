@@ -76,19 +76,24 @@ export function ExtractedFields({ extraction, kind, onSource, correctedFields }:
       })}
     </dl>
     <h3 className="item-heading">Line items</h3>
-    {items.length === 0 ? <p>No line items recognized.</p> : <div className="table-wrap"><table>
-      <thead><tr><th>Item</th><th>Quantity</th><th>Unit price</th><th>Line total</th><th>Source</th></tr></thead>
-      <tbody>{items.map((item, index) => {
-        const original = extraction.items[index]
-        const corrected = item.sku !== original.sku || item.quantity !== original.quantity || item.unit_price !== original.unit_price
-        return <tr key={item.position}>
-        <td>{item.description}{item.sku ? ' · ' + item.sku : ''}{corrected && <small className="match-level">Corrected</small>}</td>
-        <td>{[item.quantity?.replace(/\.0+$/, ''), item.unit_of_measure].filter(Boolean).join(' ') || '—'}</td>
-        <td>{item.unit_price ? formatMoney(item.unit_price, fields.currency) : '—'}</td>
-        <td>{item.line_total ? formatMoney(item.line_total, fields.currency) : '—'}</td>
-        <td><button className="source-link" onClick={() => onSource(item)}>Page {item.page_number}</button></td>
-      </tr>
-      })}</tbody>
-    </table></div>}
+    {items.length === 0 ? <p>No line items recognized.</p> : <ul className="extracted-items">{items.map((item, index) => {
+      const original = extraction.items[index]
+      const corrected = item.sku !== original.sku || item.quantity !== original.quantity || item.unit_price !== original.unit_price
+      return <li key={item.position}>
+        <div className="extracted-item-header">
+          <div>
+            <strong>{item.description}</strong>
+            {item.sku && <small>SKU {item.sku}</small>}
+            {corrected && <small className="match-level">Corrected</small>}
+          </div>
+          <button className="source-link" onClick={() => onSource(item)}>Page {item.page_number}</button>
+        </div>
+        <dl className="extracted-item-values">
+          <div><dt>Quantity</dt><dd>{[item.quantity?.replace(/\.0+$/, ''), item.unit_of_measure].filter(Boolean).join(' ') || '—'}</dd></div>
+          <div><dt>Unit price</dt><dd>{item.unit_price ? formatMoney(item.unit_price, fields.currency) : '—'}</dd></div>
+          <div><dt>Line total</dt><dd>{item.line_total ? formatMoney(item.line_total, fields.currency) : '—'}</dd></div>
+        </dl>
+      </li>
+    })}</ul>}
   </>
 }
