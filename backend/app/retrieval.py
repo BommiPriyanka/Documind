@@ -1,6 +1,7 @@
 """Tenant-scoped keyword and semantic retrieval plus source citations."""
 import re
 from collections import defaultdict
+from decimal import Decimal
 from functools import reduce
 from operator import add
 
@@ -8,7 +9,8 @@ from fastapi import HTTPException
 from sqlalchemy import case, func, literal_column, or_, select
 
 from .embeddings import EmbeddingUnavailable, local_embedder
-from .matching_repository import existing
+from .matching import compare
+from .matching_repository import existing, snapshot
 from .models import document_chunks, documents, indexing_jobs, jobs, versions
 
 STOP_WORDS = frozenset(
@@ -44,6 +46,14 @@ def resolve_scope(db, org, scope):
             raise HTTPException(404, "Comparison not found.")
         selected = [comparison[key]["version_id"] for key in ("invoice", "purchase_order")]
         visible = visible.where(versions.c.id.in_(selected))
+    elif scope.scope == "pair":
+        invoice = snapshot(db, org, "invoice", scope.invoice_version_id)
+        po = snapshot(db, org, "purchase_order", scope.po_version_id)
+        if invoice is None or po is None:
+            raise HTTPException(404, "Choose an accessible invoice and purchase order with extracted fields.")
+        outcome, findings = compare(invoice, po, Decimal(0), Decimal(0))
+        comparison = {"invoice": invoice, "purchase_order": po, "outcome": outcome, "findings": findings}
+        visible = visible.where(versions.c.id.in_((scope.invoice_version_id, scope.po_version_id)))
     elif scope.scope == "document":
         visible = visible.where(versions.c.document_id == scope.document_id)
         if scope.version_id is not None:
@@ -90,6 +100,8 @@ def search(db, org, scoped, question):
         document_chunks.join(scoped, document_chunks.c.version_id == scoped.c.version_id),
     ).where(document_chunks.c.organization_id == org)
     key_terms = terms(question)
+    if re.search(r"\b(?:PO|purchase order)\b", question, re.I):
+        key_terms = list(dict.fromkeys([*key_terms, "po", "purchase order"]))
     references = [term for term in key_terms if IDENTIFIER.fullmatch(term) and any(c.isdigit() for c in term)]
     references = references[:6]
     patterns = [rf"(?<![[:alnum:]_/-]){re.escape(ref)}(?![[:alnum:]_/-])" for ref in references]

@@ -26,7 +26,7 @@ from .accounts import passwords
 from .answers import answer
 from .database import STORAGE, Session
 from .extraction import read_extraction, save_extraction
-from .indexing import enqueue_index
+from .indexing import build_index, enqueue_index, index_available_pages
 from .ingestion import INLINE_LIMIT_BYTES, INLINE_LIMIT_PAGES, MAX_BYTES, MAX_PAGES, digital_pages, validate_pdf
 from .integrity import audit, correct, corrections_for, document_activity, effective_fields, effective_items, line_key, retry_processing
 from .matching_repository import create_comparison, existing, suggestions
@@ -270,6 +270,7 @@ def store_upload(request, current, file, *, kind=None, document_id=None):
                 db.execute(pages.insert(), [dict(row, version_id=version_id) for row in extracted_pages])
                 save_extraction(db, version_id, kind, extracted_pages)
                 enqueue_index(db, version_id)
+                build_index(db, version_id, org, semantic=False)
             audit(db, current, document_id, version_id, "revision_uploaded" if revision else "document_uploaded",
                   version_id, request.state.request_id)
             write_pdf(key, data)
@@ -585,16 +586,26 @@ def respond_to_review_question(request: Request, identifier: PathId, question_id
 
 
 class RagQuery(BaseModel):
-    scope: Literal["document", "comparison", "organization"]
+    scope: Literal["document", "pair", "comparison", "organization"]
     text: str = Field(min_length=2, max_length=500)
     document_id: int | None = Field(default=None, gt=0, le=2**63 - 1)
     version_id: int | None = Field(default=None, gt=0, le=2**63 - 1)
     comparison_id: int | None = Field(default=None, gt=0, le=2**63 - 1)
 
+    invoice_version_id: int | None = Field(default=None, gt=0, le=2**63 - 1)
+    po_version_id: int | None = Field(default=None, gt=0, le=2**63 - 1)
+
     @model_validator(mode="after")
     def check_scope(self):
         if not self.text.strip():
             raise ValueError("Enter a question or search terms.")
+        if self.scope == "pair":
+            if (not self.invoice_version_id or not self.po_version_id or self.document_id is not None
+                    or self.version_id is not None or self.comparison_id is not None):
+                raise ValueError("Choose an invoice and purchase order.")
+            return self
+        if self.invoice_version_id is not None or self.po_version_id is not None:
+            raise ValueError("Choose the documents for this scope.")
         valid = {
             "document": self.document_id is not None and self.comparison_id is None,
             "comparison": self.comparison_id is not None and self.document_id is None and self.version_id is None,
@@ -608,8 +619,10 @@ class RagQuery(BaseModel):
 @app.post(PREFIX + "/rag/search")
 def search_documents(body: RagQuery, current=Depends(actor)):
     org = current["organization_id"]
-    with Session() as db:
+    with Session.begin() as db:
         scoped, _ = resolve_scope(db, org, body)
+        if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+            index_available_pages(db, scoped, org)
         mode, hits = search(db, org, scoped, body.text)
         return {"retrieval": mode, "hits": hits, "index": index_summary(db, scoped)}
 
@@ -617,8 +630,10 @@ def search_documents(body: RagQuery, current=Depends(actor)):
 @app.post(PREFIX + "/rag/ask")
 def ask_documents(body: RagQuery, current=Depends(actor)):
     org = current["organization_id"]
-    with Session() as db:
+    with Session.begin() as db:
         scoped, comparison = resolve_scope(db, org, body)
+        if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+            index_available_pages(db, scoped, org)
         return answer(db, org, scoped, comparison, body.scope, body.text)
 
 
@@ -646,6 +661,10 @@ def reindex(request: Request, version_id: PathId, current=Depends(contributor)):
         if record["processing_status"] not in {"ready", "partial"}:
             raise HTTPException(409, "Wait for readable pages before building the search index.")
         queued = enqueue_index(db, version_id)
+        if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+            db.execute(select(indexing_jobs.c.version_id).where(
+                indexing_jobs.c.version_id == version_id).with_for_update())
+            build_index(db, version_id, current["organization_id"], semantic=False)
         if queued:
             audit(db, current, record["document_id"], version_id, "search_reindexed", version_id,
                   request.state.request_id)

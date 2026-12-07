@@ -8,6 +8,7 @@ from .extraction import read_extraction
 from .integrity import corrections_for, effective_fields
 from .matching import canonical
 from .models import extractions, matching_results
+from .rag_model import model_answer
 from .retrieval import cite, index_summary, search, terms, visible_versions
 
 NO_ANSWER = "I couldn’t find the answer in the selected documents."
@@ -54,7 +55,7 @@ def source(document, field):
 
 def relevant_docs(db, org, scoped, comparison, scope_name, question):
     if comparison:
-        ordered = [comparison["invoice"], comparison["purchase_order"]]
+        ordered = [dict(comparison[kind], kind=kind) for kind in ("invoice", "purchase_order")]
         invoice = bool(re.search(r"\binvoice\b", question, re.I))
         po = bool(re.search(r"\b(?:PO|purchase order)\b", question, re.I))
         return [ordered[0]] if invoice and not po else [ordered[1]] if po and not invoice else ordered
@@ -226,7 +227,23 @@ def requested_amount(query):
 def answer(db, org, scoped, comparison, scope_name, question):
     query = question.casefold()
     docs = relevant_docs(db, org, scoped, comparison, scope_name, question)
-    if re.search(r"\b(?:total difference|higher|lower|price difference|discrepancy)\b", query):
+    retrieved = None
+    if comparison and re.search(r"\b(?:compare|match|differences?|discrepanc\w+)\b", query) and not re.search(r"\b(?:higher|lower)\b", query):
+        findings = [entry for entry in comparison["findings"] if entry["severity"] == "discrepancy"]
+        citations = []
+        for name, key in (("invoice", "invoice_source"), ("purchase_order", "po_source")):
+            citations.extend(cite(comparison[name], entry[key]["page_number"], entry[key]["source_text"])
+                             for entry in findings[:8] if entry[key])
+        if not findings and comparison["outcome"] in {"exact", "within_tolerance"}:
+            citations = [proof for name in ("invoice", "purchase_order")
+                         if (proof := source(comparison[name], "printed_total"))]
+            message = ("The compared fields match." if comparison["outcome"] == "exact"
+                       else "The comparison is within tolerance.")
+            answer_data = result(message if len(citations) == 2 else None, citations)
+        else:
+            answer_data = result("\n".join(f"{entry['label']}: {entry['explanation']}" for entry in findings[:8])
+                                 if citations else None, citations)
+    elif re.search(r"\b(?:total difference|higher|lower|price difference|discrepancy)\b", query):
         answer_data = explain_match(comparison)
     elif re.search(r"\b(?:revised|revision|changed|previous version)\b", query) and scope_name == "document":
         answer_data = prior_changes(db, org, scoped)
@@ -235,6 +252,11 @@ def answer(db, org, scoped, comparison, scope_name, question):
             doc for doc in docs if doc["kind"] == "purchase_order"
         ]
         answer_data = cumulative(db, org, purchase_orders[0] if len(purchase_orders) == 1 else None)
+    elif re.search(r"\b(?:po|purchase order)\s+(?:reference|number|no)\b", query):
+        field = "document_number" if docs and all(doc.get("kind") == "purchase_order" for doc in docs) else "po_reference"
+        answer_data = field_answer(docs, field)
+    elif re.search(r"\binvoice\s+(?:number|no|id)\b", query):
+        answer_data = field_answer(docs, "document_number")
     elif field := requested_amount(query):
         answer_data = field_answer(docs, field)
     else:
@@ -243,6 +265,13 @@ def answer(db, org, scoped, comparison, scope_name, question):
         if verified and verified["status"] == "answered":
             answer_data = verified
         else:
-            mode, passages = search(db, org, scoped, question)
+            retrieved = search(db, org, scoped, question)
+            mode, passages = retrieved
+            answer_data = passage_answer(question, passages, mode)
+    if answer_data["status"] == "abstained":
+        mode, passages = retrieved or search(db, org, scoped, question)
+        if synthesized := model_answer(question, passages[:8]):
+            answer_data = result(*synthesized, mode="hosted_rag")
+        elif answer_data["retrieval"] == "structured":
             answer_data = passage_answer(question, passages, mode)
     return {**answer_data, "index": index_summary(db, scoped)}

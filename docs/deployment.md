@@ -53,11 +53,25 @@ Apply Alembic migrations from a trusted shell connected to the same database bef
 and provision the first account there if needed. Point the Vercel rewrite above to the Render HTTPS origin.
 
 In this mode the API saves original PDFs in the bucket and extracts text before returning from an
-upload. It accepts digital PDFs up to 5 MiB and 10 pages, including new versions. The standalone demo
-does not run queued search indexing, automated workflows, or OCR. Local mode continues to use the private
+upload. It accepts digital PDFs up to 5 MiB and 10 pages, including new versions. The API builds the keyword index on upload and can index existing
+readable pages when a user searches or asks a question. The standalone demo does not run automated
+workflows or OCR. Local mode continues to use the private
 directory and worker when these variables are unset. If you reuse a database with documents originally
 uploaded to your Mac, copy their original PDFs to the private bucket under the same storage keys before
 trying to view them through Render.
 
 After deployment, sign in on the Vercel site, upload the synthetic digital invoice, check its page text,
 refresh, and open the original PDF. Verify the object in Supabase Storage and the page rows in the Table Editor.
+
+
+### Optional hosted answers
+
+Set `DOCUMIND_HOSTED_RAG=1` and `OPENAI_API_KEY` in Render to enable hosted answer synthesis.
+The default is `gpt-4.1-mini`. Override it with `DOCUMIND_RAG_MODEL` if your account uses a
+different model that supports structured output. Enable this only if your organization authorizes
+sending questions, document filenames, and retrieved excerpts to OpenAI. API usage can incur charges.
+With the option unset, the assistant uses local retrieval and deterministic answers.
+
+In **Assistant → Scope → Choose an invoice and PO**, select the two documents and click
+**Check invoice against PO**, or ask your own question. This checks the selected versions without
+creating a saved comparison.

@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { DetailLink } from './back-navigation'
 import { api, message } from './api'
 
-type Scope = 'document' | 'comparison' | 'organization'
+type Scope = 'document' | 'pair' | 'comparison' | 'organization'
 type IndexState = { indexed: number; semantic: number; pending: number; unavailable: number }
 export type Citation = { document_id: number; version_id: number; filename: string; page: number; quote: string }
 type SearchResponse = { retrieval: string; hits: Citation[]; index: IndexState }
@@ -37,10 +37,21 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
   const [offset, setOffset] = useState(0)
   const cache = useQueryClient()
   const initialScope = params.get('scope')
-  const scope: Scope = initialScope === 'document' || initialScope === 'comparison' ? initialScope : 'organization'
+  const scope: Scope = initialScope === 'document' || initialScope === 'comparison' || initialScope === 'pair' ? initialScope : 'organization'
   const document = scope === 'document' ? Number(params.get('document')) || null : null
   const version = document ? Number(params.get('version')) || null : null
   const comparison = scope === 'comparison' ? Number(params.get('comparison')) || null : null
+
+  const invoiceVersion = scope === 'pair' ? Number(params.get('invoice')) || null : null
+  const poVersion = scope === 'pair' ? Number(params.get('po')) || null : null
+  const invoices = useQuery({
+    queryKey: ['assistant-invoices', offset], enabled: scope === 'pair',
+    queryFn: () => api<{items: Choice[]; has_more: boolean}>('/documents?kind=invoice&offset=' + offset),
+  })
+  const purchaseOrders = useQuery({
+    queryKey: ['assistant-purchase-orders', offset], enabled: scope === 'pair',
+    queryFn: () => api<{items: Choice[]; has_more: boolean}>('/documents?kind=purchase_order&offset=' + offset),
+  })
 
   const docs = useQuery({
     queryKey: ['assistant-documents', offset], enabled: scope === 'document',
@@ -64,19 +75,25 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
     setParams({ scope: next })
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    void runQuery(mode, text.trim())
+  }
+
+  async function runQuery(action: 'ask' | 'search', query: string) {
     setBusy(true)
     setError(null)
     setResult(null)
     try {
-      setResult(await api<AnswerResponse | SearchResponse>('/rag/' + mode, {
+      setResult(await api<AnswerResponse | SearchResponse>('/rag/' + action, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          scope, text: text.trim(), ...(document ? { document_id: document, version_id: version } : {}),
+          scope, text: query, ...(document ? { document_id: document, version_id: version } : {}),
           ...(comparison ? { comparison_id: comparison } : {}),
+          ...(scope === 'pair' ? { invoice_version_id: invoiceVersion, po_version_id: poVersion } : {}),
         }),
       }))
+      if (version) void cache.invalidateQueries({ queryKey: ['assistant-index', version] })
     } catch (failure) { setError(failure) }
     finally { setBusy(false) }
   }
@@ -92,6 +109,16 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
   }
 
   const choices = scope === 'document' ? docs : pairs
+  const hasMore = scope === 'pair' ? invoices.data?.has_more || purchaseOrders.data?.has_more : choices.data?.has_more
+  const choicesError = scope === 'pair' ? invoices.error ?? purchaseOrders.error : choices.error
+
+  function selectVersion(field: 'invoice' | 'po', value: string) {
+    const next = new URLSearchParams(params)
+    next.set(field, value)
+    setParams(next)
+    setResult(null)
+    setError(null)
+  }
   const indexLabel = index.data && ({
     queued: 'Indexing pending', ready: 'Keyword and semantic index ready',
     keyword_only: 'Keyword index ready', empty: 'No readable text to index',
@@ -107,7 +134,8 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
       <label>Scope<select aria-label="Scope" value={scope} disabled={busy}
         onChange={event => selectScope(event.target.value as Scope)}>
         <option value="document">This document</option>
-        <option value="comparison">This invoice and PO</option>
+        <option value="pair">Choose an invoice and PO</option>
+        <option value="comparison">Saved comparison</option>
         <option value="organization">Accessible organization documents</option>
       </select></label>
       {scope === 'document' && <label>Document<select aria-label="Document" value={document ?? ''} disabled={busy}
@@ -123,6 +151,25 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
           <option value={document}>Selected document {document}</option>}
         {docs.data?.items.map(item => <option key={item.id} value={item.id}>{item.filename}</option>)}
       </select></label>}
+      {scope === 'pair' && ([
+        ['invoice', 'Invoice', invoiceVersion, invoices], ['po', 'Purchase order', poVersion, purchaseOrders],
+      ] as const).map(([field, label, selected, query]) => <label key={field}>{label}
+        <select aria-label={label} value={selected ?? ''} disabled={busy} required onChange={event => selectVersion(field, event.target.value)}>
+          <option value="" disabled>{query.isPending ? 'Loading…' : 'Choose ' + label.toLowerCase()}</option>
+          {selected && !query.data?.items.some(item => item.version_id === selected) &&
+            <option value={selected}>Selected version {selected}</option>}
+          {query.data?.items.map(item => <option key={item.version_id} value={item.version_id}>{item.filename}</option>)}
+        </select>
+      </label>)}
+      {scope === 'pair' && invoiceVersion && poVersion && <button type="button" disabled={busy}
+        onClick={() => {
+          const question = 'Compare the invoice and purchase order. What are the discrepancies?'
+          setMode('ask')
+          setText(question)
+          void runQuery('ask', question)
+        }}>
+        Check invoice against PO
+      </button>}
       {scope === 'comparison' && <label>Saved comparison<select aria-label="Saved comparison"
         value={comparison ?? ''} disabled={busy} onChange={event => {
           setParams({ scope: 'comparison', comparison: event.target.value })
@@ -135,15 +182,15 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
           {item.invoice_filename} / {item.po_filename}
         </option>)}
       </select></label>}
-      {scope !== 'organization' && (offset > 0 || choices.data?.has_more) && <div className="pager">
+      {scope !== 'organization' && (offset > 0 || hasMore) && <div className="pager">
         {offset > 0 && <button type="button" disabled={busy} onClick={() => setOffset(offset - 50)}>Previous choices</button>}
-        {choices.data?.has_more && <button type="button" disabled={busy} onClick={() => setOffset(offset + 50)}>More choices</button>}
+        {hasMore && <button type="button" disabled={busy} onClick={() => setOffset(offset + 50)}>More choices</button>}
       </div>}
-      {scope !== 'organization' && choices.error && <p role="alert" className="error">{message(choices.error)}</p>}
+      {scope !== 'organization' && choicesError && <p role="alert" className="error">{message(choicesError)}</p>}
       {index.data && <div className="assistant-index">
         <p>{index.data.processing_status === 'failed' ? 'Page processing failed.' : indexLabel}
           {index.data.note ? ' · ' + index.data.note : ''}</p>
-        {canReindex && ['ready', 'partial'].includes(index.data.processing_status) && index.data.status !== 'queued' &&
+        {canReindex && ['ready', 'partial'].includes(index.data.processing_status) &&
           <button type="button" disabled={indexing} className="source-link" onClick={() => void reindex()}>
             Refresh index
           </button>}
@@ -153,7 +200,7 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
           placeholder={mode === 'ask' ? 'What is the total on this invoice?' : 'Invoice number, terms, or a phrase'} />
       </label>
       <button disabled={busy || text.trim().length < 2 || (scope === 'document' && !document) ||
-        (scope === 'comparison' && !comparison)}>
+        (scope === 'comparison' && !comparison) || (scope === 'pair' && (!invoiceVersion || !poVersion))}>
         {busy ? 'Checking evidence…' : mode === 'ask' ? 'Ask question' : 'Search documents'}
       </button>
       {error != null && <p role="alert" className="error">{message(error)}</p>}
@@ -162,6 +209,7 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
       {'answer' in result ? <><h2>Answer</h2><p className="assistant-answer">{result.answer}</p></> : <h2>Search results</h2>}
       {result.index.pending > 0 && <p>Some selected documents are still being indexed.</p>}
       {result.index.unavailable > 0 && <p>Some selected documents have no readable search index.</p>}
+      {result.retrieval === 'hosted_rag' && <p>AI answer based on the cited excerpts.</p>}
       {result.retrieval === 'keyword_fallback' && <p>The local embedding model is unavailable. Showing keyword results.</p>}
       {!('answer' in result) && result.hits.length === 0 && <p>No matching passages found.</p>}
       <EvidenceList citations={'answer' in result ? result.citations : result.hits} />
