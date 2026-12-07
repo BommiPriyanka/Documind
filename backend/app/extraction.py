@@ -72,6 +72,13 @@ def table_item(columns, cells, currency):
         name: parse_document_amount(cell, currency) if name in TABLE_AMOUNTS else cell or None
         for name, cell in zip(columns, cells) if name
     }
+    if values.get("quantity") is None and "quantity" in columns:
+        raw_quantity = cells[columns.index("quantity")]
+        quantity_unit = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(hrs?|hours?|pcs?|pieces?|each|ea|units?)", raw_quantity, re.I)
+        if quantity_unit:
+            values["quantity"] = parse_document_amount(quantity_unit[1], currency)
+            unit = quantity_unit[2].casefold()
+            values.setdefault("unit_of_measure", "hour" if unit.startswith("h") else "each")
     if values.get("description") and values.get("quantity") is not None and values.get("unit_price") is not None:
         return values
     return None
@@ -228,6 +235,16 @@ def extract(kind, page_rows, *, assist=None):
                 continue
             if len(cells) == 2 and cells[1].lower() == "tax invoice":
                 capture("vendor", cells[0], source, page, method)
+            elif kind == "invoice" and index < 4 and len(cells) == 2 and cells[1].casefold() == "invoice":
+                candidate = cells[0]
+                following = lines[index + 1].strip() if index + 1 < len(lines) else ""
+                first_cell = table_cells(following)[0]
+                if re.fullmatch(r"[A-Z][A-Z &.'-]{2,60}", candidate):
+                    if (re.fullmatch(r"[A-Z][A-Z &.'-]{2,40}", first_cell)
+                            and not re.search(r"\b(?:INVOICE|SAMPLE|DATE|BILL TO)\b", first_cell)):
+                        vendor_headers.append((candidate + " " + first_cell, source + "\n" + following, page, method))
+                    else:
+                        vendor_headers.append((candidate, source, page, method))
             source_segment = next((cell for cell in cells if re.match(
                 r"^(?:invoice\s+(?:no\.?|number|date)|due date)\s*:", cell, re.I
             )), source) if kind == "invoice" else source

@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 
 import pymupdf
@@ -29,9 +30,44 @@ def validate_pdf(data: bytes, *, max_pages=MAX_PAGES) -> int:
         raise ValueError("The PDF could not be read.") from exc
 
 
+def layout_text(page):
+    """Keep cells on the same visual row even if the PDF draws them in separate blocks."""
+    words = sorted(page.get_text("words"), key=lambda word: ((word[1] + word[3]) / 2, word[0]))
+    rows = []
+    for word in words:
+        center = (word[1] + word[3]) / 2
+        if not rows or abs(center - rows[-1][0]) > 3:
+            rows.append((center, []))
+        rows[-1][1].append(word)
+
+    lines = []
+    for _, row in rows:
+        line = []
+        right = None
+        for left, _, end, _, value, *_ in sorted(row, key=lambda word: word[0]):
+            if right is not None:
+                line.append("   " if left - right > 12 else " ")
+            line.append(value)
+            right = end
+        lines.append("".join(line))
+    return "\n".join(lines)
+
+
 def native_text(page):
     text = page.get_text(sort=True).strip()
-    return text, sum(character.isalnum() for character in text) >= 12
+    usable = sum(character.isalnum() for character in text) >= 12
+    if usable and re.search(r"\b(?:invoice|purchase order|description|qty|subtotal)\b", text, re.I):
+        laid_out = layout_text(page)
+        if any(
+            re.search(r"\binvoice\s+(?:number|no\.?|id)\b", row, re.I) and "   " in row
+            or all(re.search(pattern, row, re.I) for pattern in (
+                r"\b(?:description|item|service|product)\b", r"\b(?:qty|quantity|hours)\b",
+                r"\b(?:rate|price)\b",
+            ))
+            for row in laid_out.splitlines()
+        ):
+            text = laid_out
+    return text, usable
 
 
 def digital_pages(data):

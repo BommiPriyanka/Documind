@@ -185,6 +185,8 @@ test('personal signup and document comparison stay usable on mobile', {
     await page.getByRole('button', { name: 'Close navigation' }).click()
     await upload(page, 'PO-9001-scanned.pdf', 'purchase_order')
     await upload(page, 'INV-1001-digital.pdf', 'invoice')
+    await page.getByRole('button', { name: 'Refresh extraction' }).click()
+    await page.getByText('Extraction refreshed.', { exact: true }).waitFor()
     await page.getByRole('link', { name: 'Compare with PO' }).click()
     await page.getByRole('radio', { name: /PO-9001/ }).check()
     await page.getByRole('button', { name: 'Compare and save' }).click()

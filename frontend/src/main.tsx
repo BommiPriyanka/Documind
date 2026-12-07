@@ -293,6 +293,7 @@ function Detail({ account }: { account: Account }) {
   const citation = location.state?.citation as Source | undefined
   const [retryError, setRetryError] = useState<unknown>(null)
   const [retrying, setRetrying] = useState(false)
+  const [refreshed, setRefreshed] = useState(false)
   const retryOperation = useRef<{ version: number; id: string } | null>(null)
   const cache = useQueryClient()
   const version = search.get('version')
@@ -326,6 +327,24 @@ function Detail({ account }: { account: Account }) {
     } catch (failure) { setRetryError(failure) }
     finally { setRetrying(false) }
   }
+  async function refreshExtraction() {
+    if (!doc.data) return
+    const document = doc.data
+    setRetrying(true)
+    setRetryError(null)
+    setRefreshed(false)
+    try {
+      await api('/documents/' + document.id + '/versions/' + document.version_id + '/refresh-extraction', { method: 'POST' })
+      await Promise.all([
+        doc.refetch(),
+        cache.invalidateQueries({ queryKey: ['activity', document.id] }),
+        cache.invalidateQueries({ queryKey: ['assistant-index', document.version_id] }),
+        cache.invalidateQueries({ queryKey: ['po-candidates'] }),
+      ])
+      setRefreshed(true)
+    } catch (failure) { setRetryError(failure) }
+    finally { setRetrying(false) }
+  }
   if (doc.isPending) return <p role="status">Loading document…</p>
   if (!doc.data) return <ErrorMessage error={doc.error} />
   const data = doc.data
@@ -348,6 +367,12 @@ function Detail({ account }: { account: Account }) {
     <header><div><h1>{data.filename}</h1><p>Version {data.version} · {data.page_count} {data.page_count === 1 ? 'page' : 'pages'}</p></div>
       <div className="header-actions">
         <DocumentStatus state={data.status} announce />
+        {canWrite(account) && data.extraction && ['ready', 'partial'].includes(data.status) &&
+          data.page_count <= 10 && data.pages.length > 0 && data.pages.every(page => page.method === 'native') &&
+          !data.corrections?.some(correction => correction.line_key) &&
+          <button type="button" className="source-link" disabled={retrying} onClick={() => void refreshExtraction()}>
+            {retrying ? 'Working…' : 'Refresh extraction'}
+          </button>}
         {!account.personal && data.extraction && <Link className="source-link" to={'/assistant?' + new URLSearchParams({
           scope: 'document', document: String(data.id), version: String(data.version_id),
         })}>Ask about document</Link>}
@@ -357,6 +382,7 @@ function Detail({ account }: { account: Account }) {
           new URLSearchParams({ invoice: String(data.version_id) })}>Start workflow</DetailLink>}
       </div></header>
     <ErrorMessage error={doc.error ?? retryError} />
+    {refreshed && <p role="status">Extraction refreshed.</p>}
     {data.error && <p role="alert" className="error">{data.error}</p>}
     {canWrite(account) && ['partial', 'failed'].includes(data.status) && data.attempts < 3 &&
       <button disabled={retrying} onClick={retry}>Retry unread pages</button>}

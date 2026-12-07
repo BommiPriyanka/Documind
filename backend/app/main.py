@@ -378,6 +378,45 @@ def detail(document_id: PathId, version_id: int | None = Query(None, gt=0, le=2*
         return {**result, "pages": page_rows, "extraction": extraction, "corrections": corrections}
 
 
+@app.post(PREFIX + "/documents/{document_id}/versions/{version_id}/refresh-extraction")
+def refresh_extraction(request: Request, document_id: PathId, version_id: PathId, current=Depends(contributor)):
+    org = current["organization_id"]
+    with Session.begin() as db:
+        target = db.execute(document_query(org).add_columns(versions.c.storage_key, versions.c.sha256)
+                            .where(documents.c.id == document_id, versions.c.id == version_id)
+                            .with_for_update(of=jobs)).mappings().first()
+        if target is None:
+            raise HTTPException(404, "Document version not found.")
+        if target["status"] not in {"ready", "partial"}:
+            raise HTTPException(409, "Wait for this version to finish processing.")
+        if target["size_bytes"] > INLINE_LIMIT_BYTES or target["page_count"] > INLINE_LIMIT_PAGES:
+            raise HTTPException(422, "Refreshing extraction supports PDFs up to 5 MiB and 10 pages.")
+        if any(entry.get("line_key") for entry in corrections_for(db, org, version_id)):
+            raise HTTPException(409, "This version has manual line-item corrections. Upload a new revision to re-extract it.")
+        try:
+            data = read_pdf(target["storage_key"])
+            if hashlib.sha256(data).hexdigest() != target["sha256"]:
+                raise HTTPException(409, "The stored PDF does not match this version.")
+            extracted_pages = digital_pages(data)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "The original PDF could not be found in storage.") from exc
+        except OSError as exc:
+            raise HTTPException(503, "Private storage is unavailable.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        for row in extracted_pages:
+            db.execute(pages.update().where(pages.c.version_id == version_id,
+                                           pages.c.page_number == row["page_number"]).values(
+                text=row["text"], method=row["method"], warning=None))
+        save_extraction(db, version_id, target["kind"], extracted_pages)
+        db.execute(jobs.update().where(jobs.c.version_id == version_id).values(status="ready", error=None))
+        enqueue_index(db, version_id)
+        if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+            build_index(db, version_id, org, semantic=False)
+        audit(db, current, document_id, version_id, "extraction_refreshed", version_id, request.state.request_id)
+    return {"status": "ready"}
+
+
 @app.get(PREFIX + "/documents/{document_id}/versions/{version_id}/pdf")
 def download(document_id: PathId, version_id: PathId, current=Depends(actor)):
     with Session() as db:

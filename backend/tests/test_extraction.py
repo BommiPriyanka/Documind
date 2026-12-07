@@ -147,3 +147,40 @@ def test_invoice_number_table_does_not_take_value_from_misaligned_row():
         "text": "INVOICE NUMBER | ISSUE DATE | PAYMENT TERMS\n06 Dec 2026 | Net 30",
     }])
     assert "document_number" not in fields
+
+
+def test_positioned_invoice_recovers_header_sales_tax_and_hourly_lines():
+    with pymupdf.open() as document:
+        page = document.new_page()
+        cells = (
+            (46, 50, "NORTHSTAR"), (365, 51, "INVOICE"), (46, 66, "STUDIO"),
+            (46, 130, "INVOICE NUMBER"), (185, 131, "ISSUE DATE"),
+            (315, 130, "DUE DATE"), (455, 131, "PAYMENT TERMS"),
+            (46, 149, "NS-2026-014"), (185, 150, "06 Dec 2026"),
+            (315, 149, "05 Jan 2027"), (455, 150, "Net 30"),
+            (46, 213, "DESCRIPTION"), (292, 214, "QTY"), (375, 213, "RATE"), (480, 214, "AMOUNT"),
+            (46, 233, "Brand and storefront consultation"), (292, 234, "4 hrs"),
+            (375, 233, "$125.00"), (480, 234, "$500.00"),
+            (46, 253, "Homepage and product page design"), (292, 254, "1"),
+            (375, 253, "$850.00"), (480, 254, "$850.00"),
+            (46, 273, "Product photography art direction"), (292, 274, "3 hrs"),
+            (375, 273, "$100.00"), (480, 274, "$300.00"),
+            (315, 320, "Subtotal"), (480, 320, "$1,650.00"),
+            (315, 342, "Sales tax (8.00%)"), (480, 342, "$132.00"),
+            (315, 364, "TOTAL DUE"), (480, 364, "$1,782.00"),
+        )
+        for x, y, label in cells:
+            page.insert_text((x, y), label)
+        rows = digital_pages(document.tobytes())
+    fields, evidence, items = extract("invoice", rows)
+    assert fields["document_number"] == "NS-2026-014"
+    assert fields["vendor"] == "NORTHSTAR STUDIO"
+    assert fields["issue_date"] == date(2026, 12, 6)
+    assert fields["due_date"] == date(2027, 1, 5)
+    assert fields["tax"] == Decimal("132")
+    assert fields["printed_total"] == Decimal("1782")
+    assert "currency" not in fields
+    assert len(items) == 3
+    assert items[0]["quantity"] == Decimal(4)
+    assert items[0]["unit_of_measure"] == "hour"
+    assert all(entry["source_text"] in rows[0]["text"] for entry in evidence)

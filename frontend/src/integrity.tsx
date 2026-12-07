@@ -19,6 +19,7 @@ const actions: Record<string, string> = {
   revision_uploaded: 'Uploaded revision',
   field_corrected: 'Corrected field',
   line_item_corrected: 'Corrected line item',
+  extraction_refreshed: 'Refreshed extraction',
   processing_retried: 'Retried processing',
   comparison_saved: 'Saved comparison',
   review_requested: 'Requested finance review',

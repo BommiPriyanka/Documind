@@ -68,6 +68,11 @@ def test_hosted_upload_processes_digital_text_and_protects_original(monkeypatch)
             pdf = path + f"/versions/{document['version_id']}/pdf"
             assert other.get(pdf).status_code == 404
             assert analyst.get(pdf).content == (FIXTURES / "INV-1001-digital.pdf").read_bytes()
+            refresh = path + f"/versions/{document['version_id']}/refresh-extraction"
+            assert other.post(refresh).status_code == 404
+            response = analyst.post(refresh)
+            assert response.status_code == 200, response.text
+            assert analyst.get(path).json()["extraction"]["fields"]["document_number"] == "INV-1001"
             assert upload("INV-1001-digital.pdf", "invoice").status_code == 409
 
             scanned = upload("PO-9001-scanned.pdf", "purchase_order")
