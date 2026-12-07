@@ -2,6 +2,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import pymupdf
 from fastapi.testclient import TestClient
 
 from app import storage
@@ -79,3 +80,24 @@ def test_hosted_upload_processes_digital_text_and_protects_original(monkeypatch)
             assert scanned.status_code == 422
             assert "needs OCR" in scanned.json()["detail"]
             assert len(objects) == 1
+
+            with pymupdf.open() as invoice:
+                page = invoice.new_page()
+                for label, value, x in (
+                    ("DESCRIPTION", "Consultation", 40), ("QTY", "4 hrs", 220),
+                    ("RATE", "$125.00", 320), ("AMOUNT", "$500.00", 430),
+                ):
+                    page.insert_text((x, 100), label)
+                    page.insert_text((x, 120), value)
+                for text, x in (("Website design", 40), ("1", 220), ("$850.00", 320), ("$850.00", 430)):
+                    page.insert_text((x, 140), text)
+                data = invoice.tobytes()
+            response = analyst.post("/api/v1/documents", data={"kind": "invoice"},
+                                    files={"file": ("mixed-units.pdf", data, "application/pdf")})
+            assert response.status_code == 201, response.text
+            record = response.json()
+            mixed_path = f"/api/v1/documents/{record['id']}"
+            refreshed = analyst.post(mixed_path + f"/versions/{record['version_id']}/refresh-extraction")
+            assert refreshed.status_code == 200, refreshed.text
+            items = analyst.get(mixed_path).json()["extraction"]["items"]
+            assert [item["unit_of_measure"] for item in items] == ["hour", None]

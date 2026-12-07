@@ -373,7 +373,9 @@ def save_extraction(db, version_id, kind, page_rows, *, assist=None):
         if table is field_evidence:
             rows = [dict(provider=None, model=None) | row for row in rows]
         if table is line_items:
-            rows = [dict(row, position=index) for index, row in enumerate(rows, 1)]
+            columns = [column.name for column in line_items.c if column.name not in {"version_id", "position"}]
+            rows = [dict({name: row.get(name) for name in columns}, position=index)
+                    for index, row in enumerate(rows, 1)]
         if rows:
             db.execute(table.insert(), [dict(row, version_id=version_id) for row in rows])
 
