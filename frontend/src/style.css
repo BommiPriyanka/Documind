@@ -323,3 +323,11 @@ mark { background: #ffe3a3; color: inherit; }
   .workspace, .split, .version-grid, .access-grid { grid-template-columns: minmax(0, 1fr); }
   .preview iframe { min-height: 55dvh; }
 }
+
+.password-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .35rem .6rem; }
+.password-field input { grid-column: 1 / -1; width: 100%; }
+.login-shell form .password-toggle {
+  min-height: 2rem; margin: 0; padding: .2rem .65rem;
+  background: var(--accent-wash); color: var(--accent-dark);
+}
+.login-shell form .password-toggle:hover { background: var(--accent); color: white; }

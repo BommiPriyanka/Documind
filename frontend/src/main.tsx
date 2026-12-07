@@ -58,11 +58,13 @@ function SignIn() {
   const cache = useQueryClient()
   const options = useQuery(authOptions)
   const [signingUp, setSigningUp] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
+    setShowPassword(false)
     setError(null)
     try {
       const fields = Object.fromEntries(new FormData(event.currentTarget))
@@ -100,15 +102,27 @@ function SignIn() {
         <label>{signingUp ? 'Username' : options.data?.public_signup ? 'Email or username' : 'Email'}
           <input name="email" type={signingUp || options.data?.public_signup ? 'text' : 'email'}
             autoComplete="username" maxLength={signingUp ? 32 : 254}
+            placeholder={signingUp ? 'e.g. bommi_123' : undefined}
+            aria-describedby={signingUp ? 'username-format' : undefined}
+            title={signingUp ? 'Start with a letter or digit. Use 3–32 letters, digits, hyphens or underscores.' : undefined}
             pattern={signingUp ? '[a-zA-Z0-9][a-zA-Z0-9_\\-]{2,31}' : undefined} required />
         </label>
-        <label>Password<input name="password" type="password" autoComplete={signingUp ? 'new-password' : 'current-password'}
-          minLength={signingUp ? 12 : undefined} maxLength={256} required /></label>
+        {signingUp && <small id="username-format">Start with a letter or number. Use 3–32 letters, numbers, hyphens, or underscores.</small>}
+        <div className="password-field">
+          <label htmlFor="sign-in-password">Password</label>
+          <button type="button" className="password-toggle" aria-controls="sign-in-password"
+            aria-label={showPassword ? 'Hide password' : 'Show password'}
+            onClick={() => setShowPassword(visible => !visible)}>{showPassword ? 'Hide' : 'Show'}</button>
+          <input id="sign-in-password" name="password" type={showPassword ? 'text' : 'password'}
+            autoComplete={signingUp ? 'new-password' : 'current-password'}
+            minLength={signingUp ? 12 : undefined} maxLength={256} required />
+        </div>
         {signingUp && <small>Use at least 12 characters and save your password.</small>}
         <ErrorMessage error={error} />
         <button disabled={busy}>{signingUp ? (busy ? 'Creating account…' : 'Create account') : (busy ? 'Signing in…' : 'Sign in')}</button>
         {options.data?.public_signup && <button type="button" className="source-link" disabled={busy} onClick={() => {
           setSigningUp(!signingUp)
+          setShowPassword(false)
           setError(null)
         }}>{signingUp ? 'Back to sign in' : 'Create a personal account'}</button>}
       </form>

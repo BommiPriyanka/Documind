@@ -15,7 +15,7 @@ function fixture(name) {
 async function signIn(page, account, path) {
   await page.goto(base + path)
   await page.getByLabel('Email').fill(account.email)
-  await page.getByLabel('Password').fill(account.password)
+  await page.getByLabel('Password', { exact: true }).fill(account.password)
   await page.getByRole('button', { name: 'Sign in' }).click()
 }
 
@@ -171,6 +171,12 @@ test('personal signup and document comparison stay usable on mobile', {
     await page.getByRole('button', { name: 'Create a personal account' }).click()
     await page.getByLabel('Username', { exact: true }).fill('mobile-personal')
     await page.getByLabel('Password', { exact: true }).fill('synthetic-mobile-only')
+    const password = page.getByLabel('Password', { exact: true })
+    assert.equal(await password.getAttribute('type'), 'password')
+    await page.getByRole('button', { name: 'Show password' }).click()
+    assert.equal(await password.getAttribute('type'), 'text')
+    await page.getByRole('button', { name: 'Hide password' }).click()
+    assert.equal(await password.getAttribute('type'), 'password')
     await page.getByRole('button', { name: 'Create account', exact: true }).click()
     await page.getByRole('heading', { name: 'Document library' }).waitFor()
     await page.getByRole('button', { name: 'Open navigation' }).click()
