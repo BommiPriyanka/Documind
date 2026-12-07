@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 import pymupdf
@@ -131,6 +132,9 @@ def test_invoice_number_below_tabular_header_in_digital_pdf():
         rows = digital_pages(document.tobytes())
     fields, evidence, _ = extract("invoice", rows)
     assert fields["document_number"] == "NS-2026-014"
+    assert fields["issue_date"] == date(2026, 12, 6)
+    assert fields["due_date"] == date(2027, 1, 5)
+    assert fields["payment_terms"] == "Net 30"
     citation = next(entry for entry in evidence if entry["field"] == "document_number")
     assert citation["page_number"] == 1
     assert "INVOICE NUMBER" in citation["source_text"]

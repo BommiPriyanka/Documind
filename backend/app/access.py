@@ -48,6 +48,8 @@ def list_members(db, org, offset, query):
 
 def invite(db, current, email, role, request_id):
     email = email.strip().lower()
+    if email.endswith("@personal.documind.invalid"):
+        raise HTTPException(422, "Enter a team member’s email address.")
     if EMAIL.fullmatch(email) is None:
         raise HTTPException(422, "Enter a valid email address.")
     org = lock_admin(db, current)

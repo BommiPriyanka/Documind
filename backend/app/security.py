@@ -65,14 +65,14 @@ def hashed_bucket(kind, value):
     return hashlib.sha256((kind + "\x00" + value).encode()).hexdigest()
 
 
-def reserve_login(email, address):
+def reserve_login(email, address, *, namespace=""):
     now = int(datetime.now(timezone.utc).timestamp())
     window = now // LOGIN_WINDOW_SECONDS
     expires = (window + 1) * LOGIN_WINDOW_SECONDS
     with Session.begin() as db:
         for kind, value, limit in (("address", address, LOGIN_ADDRESS_LIMIT), ("account", email, LOGIN_ACCOUNT_LIMIT)):
             entry = insert(login_windows).values(
-                bucket=hashed_bucket(kind, value), window=window, attempts=1,
+                bucket=hashed_bucket(namespace + kind, value), window=window, attempts=1,
                 expires_at=datetime.fromtimestamp(expires, timezone.utc),
             )
             count = db.scalar(entry.on_conflict_do_update(

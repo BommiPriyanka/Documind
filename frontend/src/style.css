@@ -307,3 +307,19 @@ mark { background: #ffe3a3; color: inherit; }
 .login > .activation-panel { width: min(100%, 30rem); }
 .activation-panel h1 { font-size: 2rem; }
 @media (max-width: 1050px) { .access-grid { grid-template-columns: minmax(0, 1fr); } }
+
+
+.workspace-body, .workspace main, .panel form, .login-shell form, .field-list dd,
+.compare-settings > label, .match-summary > section, .split > section, .header-actions {
+  min-width: 0;
+}
+.workspace select, .workspace input, .workspace textarea, .login-shell input { max-width: 100%; min-width: 0; }
+.header-actions > * { max-width: 100%; white-space: normal; }
+.field-list > div { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+.field-list dd { flex-wrap: wrap; }
+.field-list dt, .header-actions, .document-name { overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .workspace, .split, .version-grid, .access-grid { grid-template-columns: minmax(0, 1fr); }
+  .preview iframe { min-height: 55dvh; }
+}

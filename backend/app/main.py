@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import os
+import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -30,7 +31,7 @@ from .indexing import build_index, enqueue_index, index_available_pages
 from .ingestion import INLINE_LIMIT_BYTES, INLINE_LIMIT_PAGES, MAX_BYTES, MAX_PAGES, digital_pages, validate_pdf
 from .integrity import audit, correct, corrections_for, document_activity, effective_fields, effective_items, line_key, retry_processing
 from .matching_repository import create_comparison, existing, suggestions
-from .models import (WORKFLOW_STATES, documents, indexing_jobs, jobs, matching_results, memberships,
+from .models import (WORKFLOW_STATES, documents, indexing_jobs, jobs, matching_results, memberships, organizations,
                      pages, review_cases, review_questions, sessions, users, versions, workflow_executions)
 from .workflows import command as workflow_command
 from .workflows import start_workflow, workflow_detail, workflow_query
@@ -94,8 +95,9 @@ def actor(request: Request):
         raise HTTPException(401, "Sign in to continue.")
     with Session() as db:
         current = db.execute(
-            select(sessions.c.organization_id, sessions.c.user_id, memberships.c.role, users.c.email)
-            .select_from(sessions.join(memberships).join(users, users.c.id == sessions.c.user_id))
+            select(sessions.c.organization_id, sessions.c.user_id, memberships.c.role, users.c.email, organizations.c.personal)
+            .select_from(sessions.join(memberships).join(users, users.c.id == sessions.c.user_id)
+                         .join(organizations, organizations.c.id == sessions.c.organization_id))
             .where(sessions.c.token_hash == token_hash(token), sessions.c.expires_at > func.now())
         ).mappings().first()
     if current is None:
@@ -107,6 +109,60 @@ def contributor(current=Depends(actor)):
     if current["role"] not in {"admin", "analyst"}:
         raise HTTPException(403, "Your workspace role cannot perform this action.")
     return current
+
+
+def team_member(current=Depends(actor)):
+    if current["personal"]:
+        raise HTTPException(403, "This feature is available in team workspaces.")
+    return current
+
+
+def team_contributor(current=Depends(team_member)):
+    return contributor(current)
+
+
+PERSONAL_DOMAIN = "@personal.documind.invalid"
+USERNAME = re.compile(r"[a-z0-9][a-z0-9_-]{2,31}")
+
+
+class Signup(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=12, max_length=256)
+
+
+@app.get(PREFIX + "/auth/options")
+def auth_options():
+    inline = os.getenv("DOCUMIND_PROCESSING_MODE") == "inline"
+    return {
+        "public_signup": os.getenv("DOCUMIND_PUBLIC_SIGNUP") == "1",
+        "upload_limit_mib": (INLINE_LIMIT_BYTES if inline else MAX_BYTES) // (1024 * 1024),
+        "upload_page_limit": INLINE_LIMIT_PAGES if inline else MAX_PAGES,
+        "digital_only": inline,
+    }
+
+
+@app.post(PREFIX + "/auth/sign-up", status_code=201)
+def sign_up(body: Signup, request: Request):
+    if os.getenv("DOCUMIND_PUBLIC_SIGNUP") != "1":
+        raise HTTPException(404, "Public signup is unavailable.")
+    username = body.username.strip().lower()
+    if not USERNAME.fullmatch(username):
+        raise HTTPException(422, "Use 3–32 letters, digits, hyphens or underscores. Start with a letter or digit.")
+    address = request.client.host if request.client else "unknown"
+    if retry_after := reserve_login(username, address, namespace="signup:"):
+        raise HTTPException(429, "Too many sign-up attempts. Try again later.",
+                            headers={"Retry-After": str(retry_after)})
+    try:
+        password_hash = passwords.hash(body.password)
+        with Session.begin() as db:
+            user_id = db.scalar(users.insert().values(email=username + PERSONAL_DOMAIN, password_hash=password_hash)
+                                .returning(users.c.id))
+            org = db.scalar(organizations.insert().values(name="Personal " + uuid4().hex, personal=True)
+                            .returning(organizations.c.id))
+            db.execute(memberships.insert().values(organization_id=org, user_id=user_id, role="analyst"))
+    except IntegrityError as exc:
+        raise HTTPException(409, "That username is unavailable.") from exc
+    return {"username": username}
 
 
 class Credentials(BaseModel):
@@ -130,6 +186,8 @@ def ready():
 @app.post(PREFIX + "/auth/sign-in")
 def sign_in(body: Credentials, request: Request, response: Response):
     email = body.email.strip().lower()
+    if USERNAME.fullmatch(email):
+        email += PERSONAL_DOMAIN
     retry_after = reserve_login(email, request.client.host if request.client is not None else "unknown")
     if retry_after:
         raise HTTPException(429, "Too many sign-in attempts. Try again later.",
@@ -249,6 +307,11 @@ def store_upload(request, current, file, *, kind=None, document_id=None):
     filename = "".join(character for character in original_name if character.isprintable()).strip()[:255] or "document.pdf"
     try:
         with Session.begin() as db:
+            if current["personal"]:
+                db.execute(select(organizations.c.id).where(organizations.c.id == org).with_for_update())
+                count = db.scalar(select(func.count()).select_from(versions).where(versions.c.organization_id == org))
+                if count >= 25:
+                    raise HTTPException(409, "Personal workspaces can store up to 25 PDF versions.")
             if revision:
                 owner = db.scalar(select(documents.c.kind).where(
                     documents.c.id == document_id, documents.c.organization_id == org).with_for_update())
@@ -435,6 +498,7 @@ def compare_and_save(request: Request, body: ComparisonRequest, current=Depends(
         result = create_comparison(
             db, current["organization_id"], current["user_id"], body.invoice_version_id, body.po_version_id,
             body.absolute_tolerance, body.percentage_tolerance, request.state.request_id, receipt=body.goods_receipt,
+            queue_exceptions=not current["personal"],
         )
     if result is None:
         raise HTTPException(404, "Choose an accessible invoice and purchase order with extracted fields.")
@@ -484,7 +548,7 @@ def overview(current=Depends(actor)):
 def review_queue(status: Literal["pending", "closed", "all"] = "pending",
                  assignment: Literal["all", "mine", "unassigned", "overdue", "questions"] = "all",
                  today: date | None = None,
-                 offset: int = Query(0, ge=0, le=1_000_000), current=Depends(actor)):
+                 offset: int = Query(0, ge=0, le=1_000_000), current=Depends(team_member)):
     query = case_query(current["organization_id"])
     if status == "pending":
         query = query.where(review_cases.c.status == "pending")
@@ -510,7 +574,7 @@ def review_queue(status: Literal["pending", "closed", "all"] = "pending",
 
 
 @app.get(PREFIX + "/matching/{identifier}/review")
-def comparison_review(identifier: PathId, current=Depends(actor)):
+def comparison_review(identifier: PathId, current=Depends(team_member)):
     org = current["organization_id"]
     with Session() as db:
         comparison_id = db.scalar(select(matching_results.c.id).where(
@@ -522,7 +586,7 @@ def comparison_review(identifier: PathId, current=Depends(actor)):
 
 
 @app.post(PREFIX + "/matching/{identifier}/review", status_code=201)
-def send_for_review(request: Request, identifier: PathId, current=Depends(contributor)):
+def send_for_review(request: Request, identifier: PathId, current=Depends(team_contributor)):
     with Session.begin() as db:
         return request_case(db, current, identifier, request.state.request_id)
 
@@ -534,7 +598,7 @@ class DecisionRequest(BaseModel):
 
 
 @app.post(PREFIX + "/reviews/{identifier}/decision", status_code=201)
-def decide_review(request: Request, identifier: PathId, body: DecisionRequest, current=Depends(actor)):
+def decide_review(request: Request, identifier: PathId, body: DecisionRequest, current=Depends(team_member)):
     if current["role"] != "reviewer":
         raise HTTPException(403, "Only a finance reviewer can record a decision.")
     with Session.begin() as db:
@@ -559,7 +623,7 @@ class ReviewAnswerRequest(BaseModel):
 
 
 @app.get(PREFIX + "/reviews/{identifier}/participants")
-def review_participants(identifier: PathId, current=Depends(actor)):
+def review_participants(identifier: PathId, current=Depends(team_member)):
     if current["role"] not in ("admin", "analyst", "reviewer"):
         raise HTTPException(403, "Review collaboration access required.")
     with Session() as db:
@@ -567,20 +631,20 @@ def review_participants(identifier: PathId, current=Depends(actor)):
 
 
 @app.patch(PREFIX + "/reviews/{identifier}/assignment")
-def update_assignment(request: Request, identifier: PathId, body: AssignmentRequest, current=Depends(contributor)):
+def update_assignment(request: Request, identifier: PathId, body: AssignmentRequest, current=Depends(team_contributor)):
     with Session.begin() as db:
         return assign_case(db, current, identifier, body, request.state.request_id)
 
 
 @app.post(PREFIX + "/reviews/{identifier}/questions", status_code=201)
-def create_review_question(request: Request, identifier: PathId, body: ReviewQuestionRequest, current=Depends(actor)):
+def create_review_question(request: Request, identifier: PathId, body: ReviewQuestionRequest, current=Depends(team_member)):
     with Session.begin() as db:
         return ask_analyst(db, current, identifier, body, request.state.request_id)
 
 
 @app.post(PREFIX + "/reviews/{identifier}/questions/{question_id}/answer")
 def respond_to_review_question(request: Request, identifier: PathId, question_id: PathId, body: ReviewAnswerRequest,
-                               current=Depends(actor)):
+                               current=Depends(team_member)):
     with Session.begin() as db:
         return answer_question(db, current, identifier, question_id, body, request.state.request_id)
 
@@ -617,7 +681,7 @@ class RagQuery(BaseModel):
 
 
 @app.post(PREFIX + "/rag/search")
-def search_documents(body: RagQuery, current=Depends(actor)):
+def search_documents(body: RagQuery, current=Depends(team_member)):
     org = current["organization_id"]
     with Session.begin() as db:
         scoped, _ = resolve_scope(db, org, body)
@@ -628,7 +692,7 @@ def search_documents(body: RagQuery, current=Depends(actor)):
 
 
 @app.post(PREFIX + "/rag/ask")
-def ask_documents(body: RagQuery, current=Depends(actor)):
+def ask_documents(body: RagQuery, current=Depends(team_member)):
     org = current["organization_id"]
     with Session.begin() as db:
         scoped, comparison = resolve_scope(db, org, body)
@@ -649,13 +713,13 @@ def indexed_version(db, org, version_id):
 
 
 @app.get(PREFIX + "/rag/versions/{version_id}/status")
-def index_status(version_id: PathId, current=Depends(actor)):
+def index_status(version_id: PathId, current=Depends(team_member)):
     with Session() as db:
         return indexed_version(db, current["organization_id"], version_id)
 
 
 @app.post(PREFIX + "/rag/versions/{version_id}/reindex", status_code=202)
-def reindex(request: Request, version_id: PathId, current=Depends(contributor)):
+def reindex(request: Request, version_id: PathId, current=Depends(team_contributor)):
     with Session.begin() as db:
         record = indexed_version(db, current["organization_id"], version_id)
         if record["processing_status"] not in {"ready", "partial"}:
@@ -684,14 +748,14 @@ class WorkflowCommand(BaseModel):
 
 
 @app.post(PREFIX + "/workflows", status_code=202)
-def create_workflow(request: Request, body: WorkflowRequest, current=Depends(contributor)):
+def create_workflow(request: Request, body: WorkflowRequest, current=Depends(team_contributor)):
     with Session.begin() as db:
         return start_workflow(db, current, body, request.state.request_id)
 
 
 @app.get(PREFIX + "/workflows")
 def workflows(state: str = Query("all", max_length=24), offset: int = Query(0, ge=0, le=1_000_000),
-              current=Depends(actor)):
+              current=Depends(team_member)):
     if state not in ("all", *WORKFLOW_STATES):
         raise HTTPException(422, "Choose a valid workflow state.")
     query = workflow_query(current["organization_id"])
@@ -709,7 +773,7 @@ def workflows(state: str = Query("all", max_length=24), offset: int = Query(0, g
 
 
 @app.get(PREFIX + "/workflows/{identifier}")
-def get_workflow(identifier: PathId, current=Depends(actor)):
+def get_workflow(identifier: PathId, current=Depends(team_member)):
     with Session() as db:
         db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         return workflow_detail(db, current["organization_id"], identifier)
@@ -717,7 +781,7 @@ def get_workflow(identifier: PathId, current=Depends(actor)):
 
 @app.post(PREFIX + "/workflows/{identifier}/{action}", status_code=202)
 def change_workflow(request: Request, identifier: PathId, action: Literal["cancel", "retry"],
-                    body: WorkflowCommand, current=Depends(contributor)):
+                    body: WorkflowCommand, current=Depends(team_contributor)):
     action_key = "cancelled" if action == "cancel" else "retried"
     try:
         with Session.begin() as db:

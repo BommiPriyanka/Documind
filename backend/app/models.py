@@ -1,6 +1,6 @@
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Column, Computed, DateTime, ForeignKey, ForeignKeyConstraint,
-    Date, Identity, Index, Integer, MetaData, Numeric, String, Table, Text, UniqueConstraint, func,
+    BigInteger, Boolean, CheckConstraint, Column, Computed, DateTime, ForeignKey, ForeignKeyConstraint,
+    Date, Identity, Index, Integer, MetaData, Numeric, String, Table, Text, UniqueConstraint, false, func,
 )
 
 from pgvector.sqlalchemy import Vector
@@ -17,7 +17,10 @@ def created():
     return Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
-organizations = Table("organizations", metadata, key(), Column("name", Text, unique=True, nullable=False))
+organizations = Table(
+    "organizations", metadata, key(), Column("name", Text, unique=True, nullable=False),
+    Column("personal", Boolean, nullable=False, server_default=false()),
+)
 users = Table("users", metadata, key(), Column("email", Text, unique=True, nullable=False),
               Column("password_hash", Text, nullable=False))
 memberships = Table(

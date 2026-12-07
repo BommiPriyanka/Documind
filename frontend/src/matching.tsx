@@ -195,7 +195,7 @@ function Evidence({ document, source, name }: { document: Snapshot; source: Sour
   </details>
 }
 
-export function ComparisonDetail({ canRequest, canDecide, analystEmail }: { canRequest: boolean; canDecide: boolean; analystEmail?: string }) {
+export function ComparisonDetail({ canRequest, canDecide, analystEmail, showTeamTools }: { showTeamTools: boolean; canRequest: boolean; canDecide: boolean; analystEmail?: string }) {
   const { id } = useParams()
   const [search] = useSearchParams()
   const comparison = useQuery({
@@ -214,7 +214,7 @@ export function ComparisonDetail({ canRequest, canDecide, analystEmail }: { canR
       <div className="header-actions">
         <span className="status">{outcomes[result.outcome]}</span>
         <a className="source-link" href={root + '/matching/' + result.id + '/export.csv'} download>Export CSV</a>
-        <Link className="source-link" to={'/assistant?scope=comparison&comparison=' + result.id}>Ask about invoice and PO</Link>
+        {showTeamTools && <Link className="source-link" to={'/assistant?scope=comparison&comparison=' + result.id}>Ask about invoice and PO</Link>}
       </div></header>
     <div className="match-summary">
       {([[po, 'Purchase order'], [invoice, 'Invoice']] as const).map(([document, label]) => <section key={label} className="panel">
@@ -275,6 +275,6 @@ export function ComparisonDetail({ canRequest, canDecide, analystEmail }: { canR
         </tr>)}</tbody>
       </table></div>
     </section>}
-    <ReviewPanel analystEmail={analystEmail} findings={result.findings} key={result.id} comparisonId={result.id} canRequest={canRequest} canDecide={canDecide} />
+    {showTeamTools && <ReviewPanel analystEmail={analystEmail} findings={result.findings} key={result.id} comparisonId={result.id} canRequest={canRequest} canDecide={canDecide} />}
   </>
 }

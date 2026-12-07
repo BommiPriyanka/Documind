@@ -253,7 +253,13 @@ def extract(kind, page_rows, *, assist=None):
                     if len(values) == len(cells):
                         value = values[positions[0]]
                         if INVOICE_NUMBER_VALUE.fullmatch(value):
-                            capture("document_number", value, (raw_line + "\n" + value_line).strip(), page, method)
+                            header_source = (raw_line + "\n" + value_line).strip()
+                            capture("document_number", value, header_source, page, method)
+                            for field in ("issue_date", "due_date", "payment_terms"):
+                                for label, cell in zip(cells, values):
+                                    if re.fullmatch(rf"(?:{LABELED[field]})\s*[:=]?", label, re.I):
+                                        value = parse_date(cell) if field in DATE_FIELDS else cell or None
+                                        capture(field, value, header_source, page, method)
             reference = PO_REFERENCE.match(source) if kind == "invoice" else None
             if reference:
                 capture("po_reference", reference[1], source, page, method)

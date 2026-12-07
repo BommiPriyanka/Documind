@@ -159,3 +159,35 @@ test('invoice upload, cited Q&A, workflow, and authorized finance decision', { t
     await browser.close()
   }
 })
+
+test('personal signup and document comparison stay usable on mobile', {
+  skip: process.env.DOCUMIND_PUBLIC_SIGNUP !== '1', timeout: 90_000,
+}, async () => {
+  const browser = await chromium.launch({ executablePath })
+  try {
+    const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+    page.setDefaultTimeout(15_000)
+    await page.goto(base)
+    await page.getByRole('button', { name: 'Create a personal account' }).click()
+    await page.getByLabel('Username', { exact: true }).fill('mobile-personal')
+    await page.getByLabel('Password', { exact: true }).fill('synthetic-mobile-only')
+    await page.getByRole('button', { name: 'Create account', exact: true }).click()
+    await page.getByRole('heading', { name: 'Document library' }).waitFor()
+    await page.getByRole('button', { name: 'Open navigation' }).click()
+    assert.equal(await page.getByRole('link', { name: 'Review queue' }).count(), 0)
+    assert.equal(await page.getByRole('link', { name: 'Workflows' }).count(), 0)
+    await page.getByRole('button', { name: 'Close navigation' }).click()
+    await upload(page, 'PO-9001-scanned.pdf', 'purchase_order')
+    await upload(page, 'INV-1001-digital.pdf', 'invoice')
+    await page.getByRole('link', { name: 'Compare with PO' }).click()
+    await page.getByRole('radio', { name: /PO-9001/ }).check()
+    await page.getByRole('button', { name: 'Compare and save' }).click()
+    await page.getByRole('heading', { name: 'Invoice–PO comparison' }).waitFor()
+    assert.equal(await page.getByRole('heading', { name: 'Finance review' }).count(), 0)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    await page.setViewportSize({ width: 1280, height: 800 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  } finally {
+    await browser.close()
+  }
+})

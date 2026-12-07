@@ -75,3 +75,22 @@ With the option unset, the assistant uses local retrieval and deterministic answ
 In **Assistant → Scope → Choose an invoice and PO**, select the two documents and click
 **Check invoice against PO**, or ask your own question. This checks the selected versions without
 creating a saved comparison.
+
+### Public personal workspaces
+
+Apply migration `0013` as part of a coordinated backend deployment. The current API readiness
+check expects the database revision for the running build. After the backend is updated, set
+`DOCUMIND_PUBLIC_SIGNUP=1` on Render to show **Create a personal account**. Keep the Supabase Data API
+disabled and the PDF bucket private. Sign-up uses usernames and passwords and does not send email.
+Users should save their passwords. Allow 25 PDF versions per personal workspace.
+
+| Access | Capabilities |
+| --- | --- |
+| Personal account | Upload invoices and POs, inspect original PDFs and extraction, correct extracted values, compare invoices and POs, view history and export comparisons |
+| Team analyst | Document and matching tools, workflow controls, review assignments and responses to questions addressed to them |
+| Team finance reviewer | Read documents and comparisons, inspect evidence, ask analysts questions, and record review decisions |
+| Team admin | Team analyst tools plus invitations, membership roles, and workspace access activity |
+| Team viewer | Read-only team workspace access, including document, comparison, and review history |
+
+Public accounts receive a separate organization and cannot use team workflows, review endpoints,
+administration, or the team assistant. Existing team accounts continue to sign in with their email.

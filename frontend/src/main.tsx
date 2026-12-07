@@ -20,7 +20,10 @@ import '@fontsource-variable/geist'
 import './style.css'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-type Account = { email: string; role: keyof typeof roles }
+type Account = { email: string; personal?: boolean; role: keyof typeof roles }
+type AuthOptions = { public_signup: boolean; upload_limit_mib: number; upload_page_limit: number; digital_only: boolean }
+const authOptions = { queryKey: ['auth-options'], queryFn: () => api<AuthOptions>('/auth/options') }
+
 type Page = { page_number: number; text: string; method: string; warning: string | null }
 type Doc = {
   id: number; filename: string; kind: string; status: string; version_id: number;
@@ -34,9 +37,9 @@ const navigation = [
   { path: '/documents', label: 'Document library', icon: FileStack },
   { path: '/upload', label: 'Upload PDF', icon: CloudUpload, write: true },
   { path: '/matching', label: 'Matching', icon: GitCompareArrows },
-  { path: '/reviews', label: 'Review queue', icon: ClipboardCheck },
-  { path: '/workflows', label: 'Workflows', icon: Workflow },
-  { path: '/assistant', label: 'Assistant', icon: Sparkles },
+  { path: '/reviews', label: 'Review queue', icon: ClipboardCheck, team: true },
+  { path: '/workflows', label: 'Workflows', icon: Workflow, team: true },
+  { path: '/assistant', label: 'Assistant', icon: Sparkles, team: true },
   { path: '/admin', label: 'Users & roles', icon: ShieldCheck, admin: true },
 ]
 
@@ -53,6 +56,8 @@ function ErrorMessage({ error }: { error: unknown }) {
 
 function SignIn() {
   const cache = useQueryClient()
+  const options = useQuery(authOptions)
+  const [signingUp, setSigningUp] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -61,6 +66,13 @@ function SignIn() {
     setError(null)
     try {
       const fields = Object.fromEntries(new FormData(event.currentTarget))
+      if (signingUp) {
+        await api('/auth/sign-up', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: fields.email, password: fields.password }),
+        })
+        setSigningUp(false)
+      }
       await api('/auth/sign-in', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
       })
@@ -83,12 +95,22 @@ function SignIn() {
         </div>
       </section>
       <form onSubmit={submit}>
-        <h1>Sign in</h1>
-        <p>Access your DocuMind workspace.</p>
-        <label>Email<input name="email" type="email" autoComplete="username" required /></label>
-        <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
+        <h1>{signingUp ? 'Create an account' : 'Sign in'}</h1>
+        <p>{signingUp ? 'Get a private workspace for invoices and purchase orders.' : 'Access your DocuMind workspace.'}</p>
+        <label>{signingUp ? 'Username' : options.data?.public_signup ? 'Email or username' : 'Email'}
+          <input name="email" type={signingUp || options.data?.public_signup ? 'text' : 'email'}
+            autoComplete="username" maxLength={signingUp ? 32 : 254}
+            pattern={signingUp ? '[a-zA-Z0-9][a-zA-Z0-9_\\-]{2,31}' : undefined} required />
+        </label>
+        <label>Password<input name="password" type="password" autoComplete={signingUp ? 'new-password' : 'current-password'}
+          minLength={signingUp ? 12 : undefined} maxLength={256} required /></label>
+        {signingUp && <small>Use at least 12 characters and save your password.</small>}
         <ErrorMessage error={error} />
-        <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        <button disabled={busy}>{signingUp ? (busy ? 'Creating account…' : 'Create account') : (busy ? 'Signing in…' : 'Sign in')}</button>
+        {options.data?.public_signup && <button type="button" className="source-link" disabled={busy} onClick={() => {
+          setSigningUp(!signingUp)
+          setError(null)
+        }}>{signingUp ? 'Back to sign in' : 'Create a personal account'}</button>}
       </form>
     </div>
   </main>
@@ -99,6 +121,7 @@ function Workspace({ account, children }: { account: Account; children: ReactNod
   const { pathname } = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const topLevel = '/' + (pathname.split('/')[1] ?? '')
+  const identity = account.personal ? account.email.split('@')[0] : account.email
   const currentPage = navigation.find(item => item.path === topLevel)?.label ?? 'Overview'
   const navigate = useNavigate()
   const [error, setError] = useState<unknown>(null)
@@ -121,14 +144,14 @@ function Workspace({ account, children }: { account: Account; children: ReactNod
         </button>
       </div>
       <nav aria-label="Workspace" id="workspace-navigation">
-        {navigation.filter(item => (!item.write || canWrite(account)) && (!item.admin || account.role === 'admin')).map(({ path, label, icon: Icon }) =>
+        {navigation.filter(item => (!account.personal || (!item.team && item.path !== '/')) && (!item.write || canWrite(account)) && (!item.admin || account.role === 'admin')).map(({ path, label, icon: Icon }) =>
           <NavLink key={path} to={path} end={path === '/'} onClick={() => setMenuOpen(false)}>
             <Icon size={17} strokeWidth={1.9} aria-hidden="true" />{label}
           </NavLink>)}
       </nav>
       <div className="account">
         <span className="account-avatar" aria-hidden="true">{account.email.slice(0, 2).toUpperCase()}</span>
-        <div className="account-info"><div title={account.email}>{account.email}</div><small>{roles[account.role] ?? account.role}</small></div>
+        <div className="account-info"><div title={identity}>{identity}</div><small>{account.personal ? 'Personal workspace' : roles[account.role] ?? account.role}</small></div>
         <button type="button" className="sidebar-signout" aria-label="Sign out" title="Sign out" onClick={signOut}>
           <LogOut size={17} aria-hidden="true" />
         </button>
@@ -202,6 +225,7 @@ function Library({ account }: { account: Account }) {
 }
 
 function Upload() {
+  const options = useQuery(authOptions).data
   const navigate = useNavigate()
   const { state } = useLocation()
   const cache = useQueryClient()
@@ -224,7 +248,10 @@ function Upload() {
   }
   return <>
     <BackButton fallback="/documents" />
-    <header><div><h1>Upload PDF</h1><p>Up to 20 MiB and 50 pages per document</p></div></header>
+    <header><div><h1>Upload PDF</h1>{options && <p>
+      Up to {options.upload_limit_mib} MiB and {options.upload_page_limit} pages per document.
+      {options.digital_only && ' PDFs must contain selectable text.'}
+    </p>}</div></header>
     <form className="panel upload" onSubmit={submit}>
       <label>Document type<select name="kind"><option value="invoice">Invoice</option>
         <option value="purchase_order">Purchase order</option></select></label>
@@ -307,12 +334,12 @@ function Detail({ account }: { account: Account }) {
     <header><div><h1>{data.filename}</h1><p>Version {data.version} · {data.page_count} {data.page_count === 1 ? 'page' : 'pages'}</p></div>
       <div className="header-actions">
         <DocumentStatus state={data.status} announce />
-        {data.extraction && <Link className="source-link" to={'/assistant?' + new URLSearchParams({
+        {!account.personal && data.extraction && <Link className="source-link" to={'/assistant?' + new URLSearchParams({
           scope: 'document', document: String(data.id), version: String(data.version_id),
         })}>Ask about document</Link>}
         {!version && canWrite(account) && data.kind === 'invoice' && data.extraction &&
           ['ready', 'partial'].includes(data.status) && <DetailLink className="button" to={'/matching/new/' + id}>Compare with PO</DetailLink>}
-        {canWrite(account) && data.kind === 'invoice' && <DetailLink className="source-link" to={'/workflows/new?' +
+        {!account.personal && canWrite(account) && data.kind === 'invoice' && <DetailLink className="source-link" to={'/workflows/new?' +
           new URLSearchParams({ invoice: String(data.version_id) })}>Start workflow</DetailLink>}
       </div></header>
     <ErrorMessage error={doc.error ?? retryError} />
@@ -379,19 +406,19 @@ function App() {
   if (!session.data) return <SignIn />
   const account = session.data
   return <Workspace account={account}><Routes>
-    <Route path="/" element={<Overview canUpload={canWrite(account)} />} />
+    <Route path="/" element={account.personal ? <Navigate to="/documents" replace /> : <Overview canUpload={canWrite(account)} />} />
     <Route path="/documents" element={<Library account={account} />} />
     <Route path="/admin" element={account.role === 'admin' ? <WorkspaceAccess /> : <Navigate to="/" replace />} />
-    <Route path="/reviews" element={<ReviewQueue />} />
-    <Route path="/assistant" element={<Assistant canReindex={canWrite(account)} />} />
-    <Route path="/workflows" element={<WorkflowList canStart={canWrite(account)} />} />
-    <Route path="/workflows/new" element={canWrite(account) ? <NewWorkflow /> : <Navigate to="/workflows" replace />} />
-    <Route path="/workflows/:id" element={<WorkflowDetail canManage={canWrite(account)} />} />
+    <Route path="/reviews" element={account.personal ? <Navigate to="/matching" replace /> : <ReviewQueue />} />
+    <Route path="/assistant" element={account.personal ? <Navigate to="/documents" replace /> : <Assistant canReindex={canWrite(account)} />} />
+    <Route path="/workflows" element={account.personal ? <Navigate to="/matching" replace /> : <WorkflowList canStart={canWrite(account)} />} />
+    <Route path="/workflows/new" element={!account.personal && canWrite(account) ? <NewWorkflow /> : <Navigate to="/workflows" replace />} />
+    <Route path="/workflows/:id" element={account.personal ? <Navigate to="/matching" replace /> : <WorkflowDetail canManage={canWrite(account)} />} />
     <Route path="/upload" element={canWrite(account) ? <Upload /> : <Navigate to="/" replace />} />
     <Route path="/documents/:id" element={<Detail account={account} />} />
     <Route path="/matching" element={<ComparisonHistory canWrite={canWrite(account)} />} />
     <Route path="/matching/new/:invoiceId" element={canWrite(account) ? <NewComparison /> : <Navigate to="/matching" replace />} />
-    <Route path="/matching/:id" element={<ComparisonDetail analystEmail={account.role === 'analyst' ? account.email : undefined} canRequest={canWrite(account)} canDecide={account.role === 'reviewer'} />} />
+    <Route path="/matching/:id" element={<ComparisonDetail showTeamTools={!account.personal} analystEmail={account.role === 'analyst' ? account.email : undefined} canRequest={canWrite(account)} canDecide={account.role === 'reviewer'} />} />
     <Route path="*" element={<Navigate to="/" replace />} />
   </Routes></Workspace>
 }
