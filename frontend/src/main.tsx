@@ -298,6 +298,8 @@ function Detail({ account }: { account: Account }) {
   const cache = useQueryClient()
   const version = search.get('version')
   const [source, setSource] = useState<Source | null>(null)
+  const pdfDialog = useRef<HTMLDialogElement>(null)
+  const [pdfPreview, setPdfPreview] = useState<{ url: string; page: number } | null>(null)
   const doc = useQuery({
     queryKey: ['document', id, version],
     queryFn: () => api<Doc>('/documents/' + id + (version ? '?version_id=' + encodeURIComponent(version) : '')),
@@ -358,15 +360,21 @@ function Detail({ account }: { account: Account }) {
   function showPage(params: Record<string, string>) {
     setSearch(version ? { ...params, version } : params, { replace: true, state: location.state })
   }
+  function openPdf(pageNumber: number) {
+    setPdfPreview({ url: pdf, page: pageNumber })
+    pdfDialog.current?.showModal()
+  }
   function showSource(item: Source) {
     setSource(item)
-    showPage({ page: String(item.page_number) })
+    showPage({ page: String(item.page_number), view: 'fields' })
+    openPdf(item.page_number)
   }
   return <>
     <BackButton fallback="/documents" />
     <header><div><h1>{data.filename}</h1><p>Version {data.version} · {data.page_count} {data.page_count === 1 ? 'page' : 'pages'}</p></div>
       <div className="header-actions">
         <DocumentStatus state={data.status} announce />
+        <button type="button" className="source-link" onClick={() => openPdf(number)}>View PDF</button>
         {canWrite(account) && data.extraction && ['ready', 'partial'].includes(data.status) &&
           data.page_count <= 10 && data.pages.length > 0 && data.pages.every(page => page.method === 'native') &&
           !data.corrections?.some(correction => correction.line_key) &&
@@ -387,45 +395,51 @@ function Detail({ account }: { account: Account }) {
     {canWrite(account) && ['partial', 'failed'].includes(data.status) && data.attempts < 3 &&
       <button disabled={retrying} onClick={retry}>Retry unread pages</button>}
     <DocumentHistory key={data.id} documentId={data.id} versionId={data.version_id} writable={canWrite(account)} />
-    <div className="split">
-      <section className="panel preview">
-        <div className="section-title"><h2>Original PDF</h2><a href={pdf} target="_blank" rel="noreferrer">Open PDF</a></div>
-        <iframe key={number} title={'Original PDF, page ' + number} src={pdf + '#page=' + number} />
-      </section>
-      <section className="panel">
-        <nav className="detail-tabs" aria-label="Document information">
-          <button aria-pressed={!showText} onClick={() => showPage({ page: String(number), view: 'fields' })}>
-            Extracted fields
-          </button>
-          <button aria-pressed={showText} onClick={() => showPage({ page: String(number) })}>Page text</button>
-        </nav>
-        {showText ? <>
-          <div className="section-title"><h2>Page text</h2><label>Page
-            <select aria-label="Page" value={number} onChange={event => {
-              setSource(null)
-              showPage({ page: event.target.value })
-            }}>
-              {Array.from({ length: data.page_count }, (_, index) => <option key={index}>{index + 1}</option>)}
-            </select></label></div>
-          {page
-            ? <><span className="status">{page.method === 'ocr' ? 'OCR' : 'Native text'}</span>
-                {page.warning && <p role="alert" className="error">{page.warning}</p>}
-                {match >= 0 && snippet
-                  ? <pre>{page.text.slice(0, match)}<mark>{snippet}</mark>{page.text.slice(match + snippet.length)}</pre>
-                  : page.text && <pre>{page.text}</pre>}</>
-            : <p>{data.status === 'queued' ? 'Page text will appear after processing.' : 'No page text is available.'}</p>}
-        </> : <>
-          <h2>Extracted fields</h2>
-          {data.extraction
-            ? <><ExtractedFields extraction={data.extraction} kind={data.kind} onSource={showSource}
-                correctedFields={new Set(data.corrections?.map(correction => correction.field))} />
-                <CorrectionControls key={data.version_id} documentId={data.id} versionId={data.version_id}
-                  extraction={data.extraction} kind={data.kind} corrections={data.corrections ?? []}
-                  writable={canWrite(account) && ['ready', 'partial'].includes(data.status)} /></>
-            : <p>{data.status === 'failed' ? 'No extracted fields are available.' : 'Fields will appear after processing.'}</p>}
-        </>}
-      </section>
-    </div>
+    <dialog key={pdf} ref={pdfDialog} className="panel pdf-dialog" aria-labelledby="pdf-dialog-title"
+      onClose={() => setPdfPreview(null)}>
+      <div className="section-title">
+        <h2 id="pdf-dialog-title">Original PDF</h2>
+        <div className="pdf-dialog-actions">
+          {pdfPreview?.url === pdf && <a href={pdf + '#page=' + pdfPreview.page} target="_blank" rel="noreferrer">Open in new tab</a>}
+          <button type="button" className="source-link" onClick={() => pdfDialog.current?.close()}>Close</button>
+        </div>
+      </div>
+      {pdfPreview?.url === pdf && <iframe title={'Original PDF, page ' + pdfPreview.page}
+        src={pdf + '#page=' + pdfPreview.page} />}
+    </dialog>
+    <section className="panel document-information">
+      <nav className="detail-tabs" aria-label="Document information">
+        <button aria-pressed={!showText} onClick={() => showPage({ page: String(number), view: 'fields' })}>
+          Extracted fields
+        </button>
+        <button aria-pressed={showText} onClick={() => showPage({ page: String(number) })}>Page text</button>
+      </nav>
+      {showText ? <>
+        <div className="section-title"><h2>Page text</h2><label>Page
+          <select aria-label="Page" value={number} onChange={event => {
+            setSource(null)
+            showPage({ page: event.target.value })
+          }}>
+            {Array.from({ length: data.page_count }, (_, index) => <option key={index}>{index + 1}</option>)}
+          </select></label></div>
+        {page
+          ? <><span className="status">{page.method === 'ocr' ? 'OCR' : 'Native text'}</span>
+              {page.warning && <p role="alert" className="error">{page.warning}</p>}
+              {match >= 0 && snippet
+                ? <pre>{page.text.slice(0, match)}<mark>{snippet}</mark>{page.text.slice(match + snippet.length)}</pre>
+                : page.text && <pre>{page.text}</pre>}</>
+          : <p>{data.status === 'queued' ? 'Page text will appear after processing.' : 'No page text is available.'}</p>}
+      </> : <>
+        <h2>Extracted fields</h2>
+        {data.extraction
+          ? <><ExtractedFields extraction={data.extraction} kind={data.kind} onSource={showSource}
+              correctedFields={new Set(data.corrections?.map(correction => correction.field))} />
+              <CorrectionControls key={data.version_id} documentId={data.id} versionId={data.version_id}
+                extraction={data.extraction} kind={data.kind} corrections={data.corrections ?? []}
+                writable={canWrite(account) && ['ready', 'partial'].includes(data.status)} /></>
+          : <p>{data.status === 'failed' ? 'No extracted fields are available.' : 'Fields will appear after processing.'}</p>}
+      </>}
+    </section>
   </>
 }
 

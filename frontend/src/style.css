@@ -132,7 +132,18 @@ header p { margin: .45rem 0 0; color: var(--muted); font-size: .94rem; }
 .back-link { margin-bottom: 1rem; background: var(--paper); color: var(--accent); border-color: var(--line); }
 .back-link:hover:not(:disabled) { background: var(--accent-wash); color: var(--accent-dark); }
 .panel { min-width: 0; padding: 1.2rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); box-shadow: var(--panel-shadow); }
-.split { display: grid; align-items: start; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 1rem; margin-top: 1rem; }
+.document-information { margin-top: 1rem; min-width: 0; }
+.pdf-dialog {
+  width: min(64rem, calc(100% - 1.5rem)); max-height: calc(100dvh - 1.5rem);
+  margin: auto; color: inherit; overflow: auto;
+}
+.pdf-dialog::backdrop { background: rgb(15 29 48 / 65%); }
+.pdf-dialog > .section-title { flex-wrap: wrap; gap: .5rem; }
+.pdf-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.pdf-dialog iframe {
+  display: block; width: 100%; height: min(75dvh, 52rem); margin-top: .85rem;
+  border: 1px solid var(--line); border-radius: .6rem; background: var(--canvas);
+}
 .extracted-items { list-style: none; margin: 0; padding: 0; display: grid; gap: .65rem; }
 .extracted-items > li {
   min-width: 0; padding: .8rem; border: 1px solid var(--line);
@@ -148,7 +159,6 @@ header p { margin: .45rem 0 0; color: var(--muted); font-size: .94rem; }
 .extracted-item-values dt { color: var(--muted); font-size: .85rem; }
 .extracted-item-values dd { margin: .1rem 0 0; font-variant-numeric: tabular-nums; }
 
-.preview iframe { width: 100%; min-height: 64dvh; margin-top: .85rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--canvas); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; margin-top: .8rem; }
 .section-title label { display: flex; align-items: center; }
 .status {
@@ -238,8 +248,6 @@ tbody tr:hover { background: #f8faff; }
   .workspace-sidebar nav a { overflow-wrap: anywhere; }
   .workspace-sidebar .account { margin-top: .3rem; }
   .workspace-topbar { min-height: 2.75rem; }
-  .split { grid-template-columns: 1fr; }
-  .preview iframe { min-height: 50dvh; }
 }
 @media (max-width: 540px) {
   .overview-metrics { gap: .55rem; }
@@ -325,7 +333,7 @@ mark { background: #ffe3a3; color: inherit; }
 
 
 .workspace-body, .workspace main, .panel form, .login-shell form, .field-list dd,
-.compare-settings > label, .match-summary > section, .split > section, .header-actions {
+.compare-settings > label, .match-summary > section, .header-actions {
   min-width: 0;
 }
 .workspace select, .workspace input, .workspace textarea, .login-shell input { max-width: 100%; min-width: 0; }
@@ -335,8 +343,7 @@ mark { background: #ffe3a3; color: inherit; }
 .field-list dt, .header-actions, .document-name { overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
-  .workspace, .split, .version-grid, .access-grid { grid-template-columns: minmax(0, 1fr); }
-  .preview iframe { min-height: 55dvh; }
+  .workspace, .version-grid, .access-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .password-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .35rem .6rem; }
