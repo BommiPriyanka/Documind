@@ -17,4 +17,4 @@ COPY --chown=documind:documind backend/alembic ./alembic
 COPY --chown=documind:documind backend/alembic.ini ./
 
 USER documind
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8004", "--no-access-log", "--no-proxy-headers"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8004}\" --no-access-log --no-proxy-headers"]

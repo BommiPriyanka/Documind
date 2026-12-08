@@ -36,7 +36,8 @@ Keeping the API under the Vercel origin preserves the browser's session cookies 
 ## Render single-service digital PDF demo
 
 For the existing Render Web Service, use the repository root and `deploy/Dockerfile`. Set
-`PORT=8004` and the health check path to `/api/v1/ready`. Set these variables in Render:
+`PORT=8004` and the health check path to `/api/v1/ready`. The container now applies Alembic
+migrations at startup, before binding the API port, and accepts Render's `PORT` value. Set these variables in Render:
 
 | Variable | Value |
 | --- | --- |
