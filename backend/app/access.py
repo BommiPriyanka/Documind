@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from .accounts import passwords
@@ -53,8 +53,8 @@ def invite(db, current, email, role, request_id):
     if EMAIL.fullmatch(email) is None:
         raise HTTPException(422, "Enter a valid email address.")
     org = lock_admin(db, current)
-    if db.scalar(select(users.c.id).select_from(users.join(memberships)).where(
-        users.c.email == email, memberships.c.organization_id == org,
+    if db.scalar(select(users.c.id).where(
+        or_(users.c.email == email, func.lower(users.c.login_email) == email),
     )):
         raise HTTPException(409, "This email already belongs to a workspace member.")
     invitations = workspace_invitations
@@ -93,8 +93,10 @@ def accept(db, token, password, request_id):
     ))
     if issuer_role != "admin":
         raise HTTPException(400, unavailable)
+    if db.scalar(select(users.c.id).where(func.lower(users.c.login_email) == email)):
+        raise HTTPException(400, unavailable)
     identifier = db.scalar(insert(users).values(
-        email=email, password_hash=passwords.hash(password),
+        email=email, login_email=email, password_hash=passwords.hash(password),
     ).on_conflict_do_nothing(index_elements=[users.c.email]).returning(users.c.id))
     if identifier is None:
         raise HTTPException(400, unavailable)

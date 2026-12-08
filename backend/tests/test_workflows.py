@@ -12,6 +12,7 @@ from app.database import Session, engine
 from app.main import app
 from app.models import review_cases, workflow_executions, workflow_steps
 from app.worker import run_one_job
+from auth_test_support import sign_in
 
 
 def upload(client, kind, text):
@@ -30,7 +31,7 @@ def test_missing_po_retry_cancel_concurrent_claim_and_rollback(monkeypatch):
     auth = {"email": "workflow@example.test", "password": "synthetic-workflow-only"}
     create_account(auth["email"], auth["password"], "Workflow Tests", "analyst")
     with TestClient(app, headers={"X-DocuMind-Request": "1"}) as client:
-        assert client.post("/api/v1/auth/sign-in", json=auth).status_code == 200
+        assert sign_in(client, auth).status_code == 200
         version = upload(client, "invoice", "Invoice INV-WF-9\nVendor: Example Supplies\n"
                          "Purchase order PO-WF-9\n2 keyboards at INR 500 each\nTotal: INR 1000")
         body = {"invoice_version_id": version, "operation_id": str(uuid4())}

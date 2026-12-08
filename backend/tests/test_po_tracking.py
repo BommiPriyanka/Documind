@@ -5,6 +5,7 @@ from app.accounts import create_account
 from app.database import engine
 from app.main import app
 from app.worker import run_one_job
+from auth_test_support import sign_in
 
 from test_workflows import upload
 
@@ -15,7 +16,7 @@ def test_three_invoices_preserve_cumulative_po_snapshots():
     auth = {"email": "po-tracking@example.test", "password": "synthetic-billing-only"}
     create_account(auth["email"], auth["password"], "Cumulative Billing Tests", "analyst")
     with TestClient(app, headers={"X-DocuMind-Request": "1"}) as client:
-        assert client.post("/api/v1/auth/sign-in", json=auth).status_code == 200
+        assert sign_in(client, auth).status_code == 200
         po = upload(client, "purchase_order", "Purchase order PO-TRACK-1\nVendor: Example Supplies\n"
                     "100 keyboards at INR 500 each\nTotal: INR 50000")
         assert run_one_job()

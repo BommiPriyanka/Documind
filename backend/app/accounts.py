@@ -9,11 +9,14 @@ passwords = PasswordHasher()
 
 
 def create_account(email: str, password: str, org: str, role: str) -> None:
+    email = email.strip().lower()
     with Session.begin() as db:
         org_id = db.execute(organizations.select().where(organizations.c.name == org)).scalar()
         if org_id is None:
             org_id = db.execute(organizations.insert().values(name=org).returning(organizations.c.id)).scalar_one()
-        user_id = db.execute(users.insert().values(email=email.strip().lower(), password_hash=passwords.hash(password))
+        user_id = db.execute(users.insert().values(
+            email=email, login_email=email, password_hash=passwords.hash(password),
+        )
                              .returning(users.c.id)).scalar_one()
         db.execute(memberships.insert().values(organization_id=org_id, user_id=user_id, role=role))
 

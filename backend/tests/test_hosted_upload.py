@@ -9,6 +9,7 @@ from app import storage
 from app.accounts import create_account
 from app.database import engine
 from app.main import app
+from auth_test_support import sign_in
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 
@@ -45,7 +46,7 @@ def test_hosted_upload_processes_digital_text_and_protects_original(monkeypatch)
             for client, name in ((analyst, "Owner"), (other, "Other")):
                 auth = {"email": f"hosted-{name.lower()}@example.test", "password": "synthetic-upload-only"}
                 create_account(auth["email"], auth["password"], "Hosted Test " + name, "analyst")
-                assert client.post("/api/v1/auth/sign-in", json=auth).status_code == 200
+                assert sign_in(client, auth).status_code == 200
 
             def upload(fixture, kind):
                 data = (FIXTURES / fixture).read_bytes()

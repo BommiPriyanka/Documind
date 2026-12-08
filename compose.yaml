@@ -14,6 +14,11 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - 127.0.0.1:1025:1025
+      - 127.0.0.1:8025:8025
   ollama:
     image: ollama/ollama:0.18.2
     profiles: ["local-ai"]

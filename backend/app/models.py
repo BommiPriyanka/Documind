@@ -22,7 +22,9 @@ organizations = Table(
     Column("personal", Boolean, nullable=False, server_default=false()),
 )
 users = Table("users", metadata, key(), Column("email", Text, unique=True, nullable=False),
-              Column("password_hash", Text, nullable=False))
+              Column("password_hash", Text, nullable=False), Column("login_email", Text))
+Index("uq_users_login_email_lower", func.lower(users.c.login_email), unique=True,
+      postgresql_where=users.c.login_email.is_not(None))
 memberships = Table(
     "memberships", metadata,
     Column("organization_id", ForeignKey("organizations.id"), primary_key=True),
@@ -290,6 +292,20 @@ login_windows = Table(
     Column("window", BigInteger, primary_key=True),
     Column("attempts", Integer, nullable=False),
     Column("expires_at", DateTime(timezone=True), nullable=False, index=True),
+)
+
+login_challenges = Table(
+    "login_challenges", metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("purpose", Text, nullable=False),
+    Column("pending_email", Text),
+    Column("code_hash", Text, nullable=False),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("expires_at", DateTime(timezone=True), nullable=False, index=True),
+    created(),
+    CheckConstraint("purpose IN ('login', 'enroll_pending', 'enroll_code')", name="login_challenge_purpose"),
+    CheckConstraint("attempts BETWEEN 0 AND 5", name="login_challenge_attempts"),
 )
 
 workspace_invitations = Table(

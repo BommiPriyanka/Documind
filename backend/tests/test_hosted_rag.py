@@ -10,6 +10,7 @@ from app.database import Session, engine
 from app.indexing import enqueue_index
 from app.main import app
 from app.models import document_chunks
+from auth_test_support import sign_in
 from test_workflows import upload
 
 
@@ -23,7 +24,7 @@ def test_hosted_index_recovery_and_ad_hoc_pair(monkeypatch):
         for target in (client, other):
             auth = {"email": f"{uuid4()}@example.test", "password": "synthetic-rag-test"}
             create_account(auth["email"], auth["password"], auth["email"], "analyst")
-            assert target.post("/api/v1/auth/sign-in", json=auth).status_code == 200
+            assert sign_in(target, auth).status_code == 200
         invoice = upload(client, "invoice", "Invoice INV-101\nVendor: Example Supplies\n"
                          "Purchase order PO-101\n12 keyboards at INR 500 each\nTotal: INR 6000")
         po = upload(client, "purchase_order", "Purchase order PO-101\nVendor: Example Supplies\n"

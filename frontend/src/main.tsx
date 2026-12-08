@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { ExtractedFields, type Extraction, type Source } from './extraction'
 import {
   ChevronRight, ClipboardCheck, CloudUpload, FileStack, FileText, GitCompareArrows,
-  LayoutDashboard, LogOut, Menu, Search, ShieldCheck, Sparkles, UploadCloud, Workflow, X,
+  Eye, EyeOff, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, Sparkles, UploadCloud, Workflow, X,
 } from 'lucide-react'
 import { ActivateAccount, roles, WorkspaceAccess } from './access'
 import { api, message, RequestError, root } from './api'
@@ -22,6 +22,7 @@ import './style.css'
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 type Account = { email: string; personal?: boolean; role: keyof typeof roles }
 type AuthOptions = { public_signup: boolean; upload_limit_mib: number; upload_page_limit: number; digital_only: boolean }
+type LoginStart = { stage: 'collect_email' | 'verify_code'; challenge: string; email_hint?: string }
 const authOptions = { queryKey: ['auth-options'], queryFn: () => api<AuthOptions>('/auth/options') }
 
 type Page = { page_number: number; text: string; method: string; warning: string | null }
@@ -39,7 +40,7 @@ const navigation = [
   { path: '/matching', label: 'Matching', icon: GitCompareArrows },
   { path: '/reviews', label: 'Review queue', icon: ClipboardCheck, team: true },
   { path: '/workflows', label: 'Workflows', icon: Workflow, team: true },
-  { path: '/assistant', label: 'Assistant', icon: Sparkles, team: true },
+  { path: '/assistant', label: 'Assistant', icon: Sparkles },
   { path: '/admin', label: 'Users & roles', icon: ShieldCheck, admin: true },
 ]
 
@@ -58,29 +59,79 @@ function SignIn() {
   const cache = useQueryClient()
   const options = useQuery(authOptions)
   const [signingUp, setSigningUp] = useState(false)
+  const [creatingAccount, setCreatingAccount] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
+  const [step, setStep] = useState<'credentials' | 'email' | 'code'>('credentials')
+  const [challenge, setChallenge] = useState('')
+  const [emailHint, setEmailHint] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  async function submitCredentials(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
     setShowPassword(false)
     setError(null)
     try {
       const fields = Object.fromEntries(new FormData(event.currentTarget))
+      let identity = String(fields.email ?? '')
       if (signingUp) {
         await api('/auth/sign-up', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: fields.email, password: fields.password }),
+          body: JSON.stringify({
+            username: fields.username, email: fields.contact_email, password: fields.password,
+          }),
         })
         setSigningUp(false)
+        setCreatingAccount(true)
+        identity = String(fields.username ?? '')
       }
-      await api('/auth/sign-in', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
+      const result = await api<LoginStart>('/auth/sign-in', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: identity, password: fields.password }),
       })
+      setChallenge(result.challenge)
+      setEmailHint(result.email_hint ?? '')
+      setStep(result.stage === 'collect_email' ? 'email' : 'code')
+    } catch (failure) { setError(failure) }
+    finally { setBusy(false) }
+  }
+  async function submitEmail(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const fields = Object.fromEntries(new FormData(event.currentTarget))
+      const result = await api<LoginStart>('/auth/email/enroll', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challenge, email: fields.email }),
+      })
+      setChallenge(result.challenge)
+      setEmailHint(result.email_hint ?? '')
+      setStep('code')
+    } catch (failure) { setError(failure) }
+    finally { setBusy(false) }
+  }
+  async function submitCode(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const fields = Object.fromEntries(new FormData(event.currentTarget))
+      await api('/auth/verify-login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challenge, code: fields.code }),
+      })
+      setCreatingAccount(false)
       await cache.invalidateQueries({ queryKey: ['session'] })
     } catch (failure) { setError(failure) }
     finally { setBusy(false) }
+  }
+  function backToCredentials() {
+    setStep('credentials')
+    setChallenge('')
+    setEmailHint('')
+    setCreatingAccount(false)
+    setError(null)
   }
   return <main className="login">
     <div className="login-shell">
@@ -95,12 +146,21 @@ function SignIn() {
           </div>
           <span className="login-verification"><ClipboardCheck size={25} /></span>
         </div>
+        <div className="login-copy">
+          <span className="login-kicker">DOCUMENT INTELLIGENCE</span>
+          <h2>Make every document <span>work smarter.</span></h2>
+          <p>One clear workspace for invoices, purchase orders, and finance reviews.</p>
+          <div className="login-features" aria-label="Workspace features">
+            <span>Smart extraction</span><span>Traceable review</span>
+          </div>
+        </div>
       </section>
-      <form onSubmit={submit}>
+      {step === 'credentials' && <form onSubmit={submitCredentials}>
         <h1>{signingUp ? 'Create an account' : 'Sign in'}</h1>
         <p>{signingUp ? 'Get a private workspace for invoices and purchase orders.' : 'Access your DocuMind workspace.'}</p>
         <label>{signingUp ? 'Username' : options.data?.public_signup ? 'Email or username' : 'Email'}
-          <input name="email" type={signingUp || options.data?.public_signup ? 'text' : 'email'}
+          <input name={signingUp ? 'username' : 'email'}
+            type={signingUp ? 'text' : options.data?.public_signup ? 'text' : 'email'}
             autoComplete="username" maxLength={signingUp ? 32 : 254}
             placeholder={signingUp ? 'e.g. bommi_123' : undefined}
             aria-describedby={signingUp ? 'username-format' : undefined}
@@ -108,15 +168,17 @@ function SignIn() {
             pattern={signingUp ? '[a-zA-Z0-9][a-zA-Z0-9_\\-]{2,31}' : undefined} required />
         </label>
         {signingUp && <small id="username-format">Start with a letter or number. Use 3–32 letters, numbers, hyphens, or underscores.</small>}
-        <div className="password-field">
-          <label htmlFor="sign-in-password">Password</label>
-          <button type="button" className="password-toggle" aria-controls="sign-in-password"
-            aria-label={showPassword ? 'Hide password' : 'Show password'}
-            onClick={() => setShowPassword(visible => !visible)}>{showPassword ? 'Hide' : 'Show'}</button>
-          <input id="sign-in-password" name="password" type={showPassword ? 'text' : 'password'}
+        {signingUp && <label>Email for sign-in codes<input name="contact_email" type="email"
+          autoComplete="email" maxLength={254} required /></label>}
+        <label>Password<span className="password-input">
+          <input name="password" type={showPassword ? 'text' : 'password'}
             autoComplete={signingUp ? 'new-password' : 'current-password'}
             minLength={signingUp ? 12 : undefined} maxLength={256} required />
-        </div>
+          <button type="button" className="password-visibility" aria-label={showPassword ? 'Hide password' : 'Show password'}
+            aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}>
+            {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+          </button>
+        </span></label>
         {signingUp && <small>Use at least 12 characters and save your password.</small>}
         <ErrorMessage error={error} />
         <button disabled={busy}>{signingUp ? (busy ? 'Creating account…' : 'Create account') : (busy ? 'Signing in…' : 'Sign in')}</button>
@@ -125,7 +187,28 @@ function SignIn() {
           setShowPassword(false)
           setError(null)
         }}>{signingUp ? 'Back to sign in' : 'Create a personal account'}</button>}
-      </form>
+      </form>}
+      {step === 'email' && <form onSubmit={submitEmail}>
+        <h1>Add a sign-in email</h1>
+        <p>Enter an email address where we can send your verification code.</p>
+        <label>Email address<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
+        <ErrorMessage error={error} />
+        <button disabled={busy}>{busy ? 'Sending code…' : 'Send verification code'}</button>
+        <button type="button" className="source-link" disabled={busy} onClick={backToCredentials}>Back to sign in</button>
+      </form>}
+      {step === 'code' && <form onSubmit={submitCode}>
+        <h1>{creatingAccount ? 'Verify your email' : 'Check your email'}</h1>
+        <p>{creatingAccount
+          ? <>Enter the 6-digit code sent to <strong>{emailHint}</strong> to finish creating your account. It expires in 10 minutes.</>
+          : <>Enter the 6-digit code sent to <strong>{emailHint}</strong>. It expires in 10 minutes.</>}</p>
+        <label>Verification code<input name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
+          pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>
+        <ErrorMessage error={error} />
+        <button disabled={busy}>{busy ? 'Verifying…' : creatingAccount ? 'Verify email and create account' : 'Verify and sign in'}</button>
+        <button type="button" className="source-link" disabled={busy} onClick={backToCredentials}>
+          Back to sign in
+        </button>
+      </form>}
     </div>
   </main>
 }
@@ -381,7 +464,7 @@ function Detail({ account }: { account: Account }) {
           <button type="button" className="source-link" disabled={retrying} onClick={() => void refreshExtraction()}>
             {retrying ? 'Working…' : 'Refresh extraction'}
           </button>}
-        {!account.personal && data.extraction && <Link className="source-link" to={'/assistant?' + new URLSearchParams({
+        {data.extraction && <Link className="source-link" to={'/assistant?' + new URLSearchParams({
           scope: 'document', document: String(data.id), version: String(data.version_id),
         })}>Ask about document</Link>}
         {!version && canWrite(account) && data.kind === 'invoice' && data.extraction &&
@@ -475,7 +558,7 @@ function App() {
     <Route path="/documents" element={<Library account={account} />} />
     <Route path="/admin" element={account.role === 'admin' ? <WorkspaceAccess /> : <Navigate to="/" replace />} />
     <Route path="/reviews" element={account.personal ? <Navigate to="/matching" replace /> : <ReviewQueue />} />
-    <Route path="/assistant" element={account.personal ? <Navigate to="/documents" replace /> : <Assistant canReindex={canWrite(account)} />} />
+    <Route path="/assistant" element={<Assistant canReindex={canWrite(account) && !account.personal} personal={account.personal} />} />
     <Route path="/workflows" element={account.personal ? <Navigate to="/matching" replace /> : <WorkflowList canStart={canWrite(account)} />} />
     <Route path="/workflows/new" element={!account.personal && canWrite(account) ? <NewWorkflow /> : <Navigate to="/workflows" replace />} />
     <Route path="/workflows/:id" element={account.personal ? <Navigate to="/matching" replace /> : <WorkflowDetail canManage={canWrite(account)} />} />

@@ -7,6 +7,7 @@ from app.accounts import create_account
 from app.database import Session, engine
 from app.main import app
 from app.models import workspace_invitations
+from auth_test_support import sign_in as sign_in_with_code
 
 HEADERS = {"X-DocuMind-Request": "1"}
 PREFIX = "/api/v1"
@@ -22,7 +23,7 @@ def test_admin_invites_roles_tenant_scope_and_session_revocation():
     with TestClient(app, headers=HEADERS) as admin, TestClient(app, headers=HEADERS) as outside, \
             TestClient(app, headers=HEADERS) as analyst, TestClient(app, headers=HEADERS) as invitee:
         def sign_in(client, email):
-            return client.post(PREFIX + "/auth/sign-in", json={"email": email, "password": PASSWORD})
+            return sign_in_with_code(client, {"email": email, "password": PASSWORD})
 
         path = PREFIX + "/admin/members"
         invitations = PREFIX + "/admin/invitations"

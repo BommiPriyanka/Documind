@@ -12,6 +12,7 @@ from app.ingestion import validate_pdf
 from app.main import app
 from app.models import extractions, field_evidence, jobs, line_items, pages, versions
 from app.worker import run_one_job
+from auth_test_support import sign_in
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 HEADERS = {"X-DocuMind-Request": "1"}
@@ -40,7 +41,7 @@ def test_persisted_upload_worker_and_tenant_boundaries(monkeypatch):
         assert analyst.get("/api/v1/ready").json() == {"status": "ready"}
         assert analyst.get("/api/v1/documents").status_code == 401
         for client, name in [(analyst, "alpha"), (other, "beta"), (viewer, "viewer")]:
-            assert client.post("/api/v1/auth/sign-in", json={
+            assert sign_in(client, {
                 "email": f"{name}@example.test", "password": PASSWORD,
             }).status_code == 200
 
@@ -263,7 +264,7 @@ def verify_review(analyst, viewer, invoice_id, comparison):
     with TestClient(app, headers=HEADERS) as reviewer, TestClient(app, headers=HEADERS) as outside, \
             TestClient(app, headers=HEADERS) as admin:
         for client, name in ((reviewer, "finance"), (outside, "outside-finance"), (admin, "admin")):
-            assert client.post("/api/v1/auth/sign-in", json={
+            assert sign_in(client, {
                 "email": f"{name}@example.test", "password": PASSWORD,
             }).status_code == 200
         assert analyst.get("/api/v1/overview").json() == {

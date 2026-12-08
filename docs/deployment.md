@@ -47,6 +47,12 @@ For the existing Render Web Service, use the repository root and `deploy/Dockerf
 | `SUPABASE_STORAGE_BUCKET` | Name of your private PDF bucket |
 | `SUPABASE_STORAGE_KEY` | Server-side Supabase secret or legacy service-role key |
 | `DOCUMIND_PROCESSING_MODE` | `inline` |
+| `DOCUMIND_SMTP_HOST` | SMTP relay hostname, such as `smtp.resend.com` |
+| `DOCUMIND_SMTP_PORT` | `587` |
+| `DOCUMIND_SMTP_STARTTLS` | `1` |
+| `DOCUMIND_SMTP_FROM` | Sender address verified with the SMTP provider |
+| `DOCUMIND_SMTP_USERNAME` | SMTP username (`resend` for Resend) |
+| `DOCUMIND_SMTP_PASSWORD` | SMTP password or provider API key |
 
 Keep the Data API disabled and the PDF bucket private. The storage key and database URL belong on Render.
 Apply Alembic migrations from a trusted shell connected to the same database before starting Render,
@@ -79,11 +85,15 @@ creating a saved comparison.
 
 ### Public personal workspaces
 
-Apply migration `0013` as part of a coordinated backend deployment. The current API readiness
+Apply migrations through `0015` as part of a coordinated backend deployment. This revokes sessions
+created before email-code sign-in was enforced, so users must sign in again with a verification code.
+The current API readiness
 check expects the database revision for the running build. After the backend is updated, set
-`DOCUMIND_PUBLIC_SIGNUP=1` on Render to show **Create a personal account**. Keep the Supabase Data API
-disabled and the PDF bucket private. Sign-up uses usernames and passwords and does not send email.
-Users should save their passwords. Allow 25 PDF versions per personal workspace.
+`DOCUMIND_PUBLIC_SIGNUP=1` on Render to show **Create a personal account**. Configure the SMTP
+variables above before enabling sign-in codes. Keep the Supabase Data API disabled and the PDF bucket
+private. Personal sign-up uses a username, password, and an email address for verification codes.
+Existing personal accounts are prompted to add and verify an email the next time they sign in.
+Allow 25 PDF versions per personal workspace.
 
 | Access | Capabilities |
 | --- | --- |

@@ -6,6 +6,7 @@ import pytest
 
 from app.extraction import extract
 from app.llm_extraction import assist_headers
+from auth_test_support import sign_in
 
 
 PAGES = [{
@@ -116,7 +117,7 @@ def test_worker_persists_assisted_result_with_mock_provider(monkeypatch):
         page.insert_text((40, 60), text)
         sample = pdf.tobytes()
     with TestClient(app, headers={"X-DocuMind-Request": "1"}) as client:
-        assert client.post("/api/v1/auth/sign-in", json={"email": email, "password": password}).status_code == 200
+        assert sign_in(client, {"email": email, "password": password}).status_code == 200
         upload = client.post("/api/v1/documents", data={"kind": "invoice"},
                              files={"file": ("synthetic-model.pdf", sample, "application/pdf")})
         assert upload.status_code == 201

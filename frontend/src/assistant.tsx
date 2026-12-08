@@ -26,7 +26,7 @@ export function EvidenceList({ citations }: { citations: Citation[] }) {
   </ol>
 }
 
-export function Assistant({ canReindex }: { canReindex: boolean }) {
+export function Assistant({ canReindex, personal = false }: { canReindex: boolean; personal?: boolean }) {
   const [params, setParams] = useSearchParams()
   const [text, setText] = useState('')
   const [mode, setMode] = useState<'ask' | 'search'>('ask')
@@ -37,7 +37,8 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
   const [offset, setOffset] = useState(0)
   const cache = useQueryClient()
   const initialScope = params.get('scope')
-  const scope: Scope = initialScope === 'document' || initialScope === 'comparison' || initialScope === 'pair' ? initialScope : 'organization'
+  const scope: Scope = personal ? 'document' :
+    initialScope === 'document' || initialScope === 'comparison' || initialScope === 'pair' ? initialScope : 'organization'
   const document = scope === 'document' ? Number(params.get('document')) || null : null
   const version = document ? Number(params.get('version')) || null : null
   const comparison = scope === 'comparison' ? Number(params.get('comparison')) || null : null
@@ -125,19 +126,21 @@ export function Assistant({ canReindex }: { canReindex: boolean }) {
   }[index.data.status ?? 'queued'] ?? 'Waiting for pages')
 
   return <>
-    <header><div><h1>Document assistant</h1><p>Search page text or ask a question with citations.</p></div></header>
+    <header><div><h1>Document assistant</h1><p>{personal
+      ? 'Ask questions about your document using retrieved page text and citations.'
+      : 'Search page text or ask a question with citations.'}</p></div></header>
     <form className="panel assistant-form" onSubmit={submit}>
       <div className="detail-tabs" role="group" aria-label="Assistant mode">
         <button type="button" disabled={busy} aria-pressed={mode === 'ask'} onClick={() => { setMode('ask'); setResult(null) }}>Ask</button>
         <button type="button" disabled={busy} aria-pressed={mode === 'search'} onClick={() => { setMode('search'); setResult(null) }}>Search text</button>
       </div>
-      <label>Scope<select aria-label="Scope" value={scope} disabled={busy}
+      {!personal && <label>Scope<select aria-label="Scope" value={scope} disabled={busy}
         onChange={event => selectScope(event.target.value as Scope)}>
-        <option value="document">This document</option>
-        <option value="pair">Choose an invoice and PO</option>
-        <option value="comparison">Saved comparison</option>
-        <option value="organization">Accessible organization documents</option>
-      </select></label>
+          <option value="document">This document</option>
+          <option value="pair">Choose an invoice and PO</option>
+          <option value="comparison">Saved comparison</option>
+          <option value="organization">Accessible organization documents</option>
+        </select></label>}
       {scope === 'document' && <label>Document<select aria-label="Document" value={document ?? ''} disabled={busy}
         onChange={event => {
           const item = docs.data?.items.find(choice => choice.id === Number(event.target.value))

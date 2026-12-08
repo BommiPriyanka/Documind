@@ -9,6 +9,7 @@ from app.accounts import create_account
 from app.database import engine
 from app.main import app
 from app.worker import run_one_job
+from auth_test_support import sign_in
 
 from test_workflows import upload
 
@@ -26,7 +27,7 @@ def test_corrected_line_receipt_and_tenant_scoped_csv():
         ):
             email = f"reconciliation-{role}@example.test"
             create_account(email, password, organization, role)
-            assert client.post("/api/v1/auth/sign-in", json={"email": email, "password": password}).status_code == 200
+            assert sign_in(client, {"email": email, "password": password}).status_code == 200
         po = upload(analyst, "purchase_order", "Purchase order PO-REC-1\nVendor: Example Supplies\n"
                     "10 keyboards at INR 500 each\nTotal: INR 5000")
         assert run_one_job()

@@ -11,6 +11,7 @@ from app.database import engine
 from app.indexing import run_one_index_job
 from app.main import app
 from app.worker import run_one_job
+from auth_test_support import sign_in
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 HEADERS = {"X-DocuMind-Request": "1"}
@@ -56,7 +57,7 @@ def test_synthetic_retrieval_and_answer_evaluation():
     create_account("evaluation-other@example.test", PASSWORD, "Evaluation Decoy", "analyst")
     with TestClient(app, headers=HEADERS) as reader, TestClient(app, headers=HEADERS) as outsider:
         for client, email in ((reader, "evaluation@example.test"), (outsider, "evaluation-other@example.test")):
-            assert client.post(API + "/auth/sign-in", json={"email": email, "password": PASSWORD}).status_code == 200
+            assert sign_in(client, {"email": email, "password": PASSWORD}).status_code == 200
 
         invoice = upload(reader, "INV-1001-digital.pdf", (FIXTURES / "INV-1001-digital.pdf").read_bytes())
         order = upload(reader, "PO-9001-scanned.pdf", (FIXTURES / "PO-9001-scanned.pdf").read_bytes(), "purchase_order")

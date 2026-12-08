@@ -29,6 +29,9 @@ The account command prompts for a password. Start each process in a separate ter
 | `frontend` | `npm run dev` |
 
 Open `http://127.0.0.1:5173/` and sign in with the account you created. Check the API with `curl -fsS http://127.0.0.1:8004/api/v1/ready`.
+Each sign-in sends a six-digit verification code to the account email. Local codes are captured by Mailpit at `http://127.0.0.1:8025`; copy the latest code into the sign-in form. If `.env` already existed before this change, add the `DOCUMIND_SMTP_*` settings from `.env.example`.
+
+For hosted email, use an SMTP relay such as Resend: set `DOCUMIND_SMTP_HOST=smtp.resend.com`, port `587`, STARTTLS `1`, username `resend`, the Resend API key as `DOCUMIND_SMTP_PASSWORD`, and a sender address verified with the provider.
 
 ### Try the first demo
 
@@ -39,7 +42,7 @@ Open `http://127.0.0.1:5173/` and sign in with the account you created. Check th
 
 The database is retained in the Compose volume, and PDF files are retained in the ignored `private/` directory. Keep both for persistence. Uploads are limited to 20 MiB and 50 pages. An exact file duplicate in the same workspace links to the existing record. The worker claims queued work with a PostgreSQL row lock and saves page results and status together. Interrupted transactions roll back and the next worker can reclaim the job. Page warnings support a bounded retry that preserves successfully read pages. Job status is visible at upload and completion. Page results become visible when the job commits.
 
-The local role codes are `admin`, `analyst`, `reviewer`, and `viewer`. All can read their organization's documents. Admins and analysts can upload or retry. Accounts are provisioned through the local CLI and use their first membership. The database stores an Argon2 password hash and an expiring session token hash. Local HTTP uses an HttpOnly SameSite cookie. Set `DOCUMIND_SECURE_COOKIE=1` when serving over HTTPS.
+The local role codes are `admin`, `analyst`, `reviewer`, and `viewer`. All can read their organization's documents. Admins and analysts can upload or retry. Accounts are provisioned through the local CLI and use their first membership. The database stores an Argon2 password hash and an expiring session token hash. Sessions last up to eight hours, so reloading the app during an active session does not prompt for another code. Migration `0015` revokes sessions created before email-code sign-in was enforced. Local HTTP uses an HttpOnly SameSite cookie. Set `DOCUMIND_SECURE_COOKIE=1` when serving over HTTPS.
 
 ## Compare an invoice with a purchase order
 
@@ -110,7 +113,7 @@ Analysts and admins can cancel an active run before it reaches finance review. A
 
 ## Sign-in and workspace roles
 
-Accounts use the same DocuMind sign-in page. The backend reads the workspace and current role from the session.
+Accounts use the same DocuMind sign-in page. Every new sign-in requires the account password and a six-digit code sent to the verified email address. The backend reads the workspace and current role from the session.
 
 | Role | Permissions within the assigned workspace |
 | --- | --- |

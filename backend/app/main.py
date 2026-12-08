@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import secrets
+import smtplib
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +22,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from .access import (Role, accept, invite, list_access_events, list_invitations, list_members,
+from .access import (EMAIL, Role, accept, invite, list_access_events, list_invitations, list_members,
                      revoke_invitation, update_role)
 from .accounts import passwords
 from .answers import answer
@@ -30,9 +31,11 @@ from .extraction import read_extraction, save_extraction
 from .indexing import build_index, enqueue_index, index_available_pages
 from .ingestion import INLINE_LIMIT_BYTES, INLINE_LIMIT_PAGES, MAX_BYTES, MAX_PAGES, digital_pages, validate_pdf
 from .integrity import audit, correct, corrections_for, document_activity, effective_fields, effective_items, line_key, retry_processing
+from .mailer import send_login_code
 from .matching_repository import create_comparison, existing, suggestions
 from .models import (WORKFLOW_STATES, documents, indexing_jobs, jobs, matching_results, memberships, organizations,
-                     pages, review_cases, review_questions, sessions, users, versions, workflow_executions)
+                     login_challenges, pages, review_cases, review_questions, sessions, users, versions,
+                     workflow_executions)
 from .workflows import command as workflow_command
 from .workflows import progress_inline, start_workflow, workflow_detail, workflow_query
 from .retrieval import index_summary, resolve_scope, search
@@ -127,6 +130,7 @@ USERNAME = re.compile(r"[a-z0-9][a-z0-9_-]{2,31}")
 
 class Signup(BaseModel):
     username: str = Field(min_length=3, max_length=32)
+    email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=12, max_length=256)
 
 
@@ -148,6 +152,9 @@ def sign_up(body: Signup, request: Request):
     username = body.username.strip().lower()
     if not USERNAME.fullmatch(username):
         raise HTTPException(422, "Use 3–32 letters, digits, hyphens or underscores. Start with a letter or digit.")
+    email = body.email.strip().lower()
+    if not EMAIL.fullmatch(email) or email.endswith(PERSONAL_DOMAIN):
+        raise HTTPException(422, "Enter a valid email address for sign-in codes.")
     address = request.client.host if request.client else "unknown"
     if retry_after := reserve_login(username, address, namespace="signup:"):
         raise HTTPException(429, "Too many sign-up attempts. Try again later.",
@@ -155,19 +162,61 @@ def sign_up(body: Signup, request: Request):
     try:
         password_hash = passwords.hash(body.password)
         with Session.begin() as db:
-            user_id = db.scalar(users.insert().values(email=username + PERSONAL_DOMAIN, password_hash=password_hash)
-                                .returning(users.c.id))
+            user_id = db.scalar(users.insert().values(
+                email=username + PERSONAL_DOMAIN, login_email=email, password_hash=password_hash,
+            ).returning(users.c.id))
             org = db.scalar(organizations.insert().values(name="Personal " + uuid4().hex, personal=True)
                             .returning(organizations.c.id))
             db.execute(memberships.insert().values(organization_id=org, user_id=user_id, role="analyst"))
     except IntegrityError as exc:
-        raise HTTPException(409, "That username is unavailable.") from exc
+        raise HTTPException(409, "That username or email address is already in use.") from exc
     return {"username": username}
 
 
 class Credentials(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=256)
+
+
+class Enrollment(BaseModel):
+    challenge: str = Field(min_length=43, max_length=43)
+    email: str = Field(min_length=3, max_length=254)
+
+
+class LoginCode(BaseModel):
+    challenge: str = Field(min_length=43, max_length=43)
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+CHALLENGE_EXPIRY = timedelta(minutes=10)
+CHALLENGE_ATTEMPTS = 5
+
+
+def masked_email(email: str) -> str:
+    local, domain = email.split("@", 1)
+    return local[0] + "***@" + domain
+
+
+def create_login_challenge(db, user_id: int, purpose: str, email: str | None = None):
+    token = secrets.token_urlsafe(32)
+    code = f"{secrets.randbelow(1_000_000):06d}" if email else None
+    db.execute(login_challenges.delete().where(login_challenges.c.user_id == user_id))
+    db.execute(login_challenges.insert().values(
+        token_hash=token_hash(token), user_id=user_id, purpose=purpose, pending_email=email,
+        code_hash=passwords.hash(code) if code else "",
+        expires_at=datetime.now(timezone.utc) + CHALLENGE_EXPIRY,
+    ))
+    return token, code
+
+
+def deliver_login_code(challenge: str, email: str, code: str, request: Request) -> None:
+    try:
+        send_login_code(email, code)
+    except (OSError, RuntimeError, smtplib.SMTPException, ValueError) as exc:
+        with Session.begin() as db:
+            db.execute(login_challenges.delete().where(login_challenges.c.token_hash == token_hash(challenge)))
+        request_log.error("Email delivery failed (%s) request_id=%s", type(exc).__name__, request.state.request_id)
+        raise HTTPException(503, "Email delivery is unavailable. Try again later.") from exc
 
 
 @app.get(PREFIX + "/ready")
@@ -183,7 +232,7 @@ def ready():
     return {"status": "ready"}
 
 
-@app.post(PREFIX + "/auth/sign-in")
+@app.post(PREFIX + "/auth/sign-in", status_code=202)
 def sign_in(body: Credentials, request: Request, response: Response):
     email = body.email.strip().lower()
     if USERNAME.fullmatch(email):
@@ -192,30 +241,141 @@ def sign_in(body: Credentials, request: Request, response: Response):
     if retry_after:
         raise HTTPException(429, "Too many sign-in attempts. Try again later.",
                             headers={"Retry-After": str(retry_after)})
+    code = None
+    delivery_email = None
     with Session.begin() as db:
-        account = db.execute(select(users).where(users.c.email == email)).mappings().first()
+        account = db.execute(select(
+            users.c.id, users.c.email, users.c.password_hash, users.c.login_email,
+        ).where(users.c.email == email)).mappings().first()
         try:
             passwords.verify(account["password_hash"] if account else DUMMY_HASH, body.password)
         except VerifyMismatchError:
             raise HTTPException(401, "Email or password is incorrect.")
         if account is None:
             raise HTTPException(401, "Email or password is incorrect.")
-        membership = db.execute(select(memberships).where(memberships.c.user_id == account["id"])
+        membership = db.execute(select(
+            memberships.c.organization_id, memberships.c.role, organizations.c.personal,
+        ).select_from(memberships.join(
+            organizations, organizations.c.id == memberships.c.organization_id,
+        )).where(memberships.c.user_id == account["id"])
                                 .order_by(memberships.c.organization_id).limit(1)).mappings().first()
         if membership is None:
             raise HTTPException(403, "This account has no workspace.")
-        previous = request.cookies.get(COOKIE)
-        if previous and len(previous) == 43 and previous.isascii():
-            db.execute(sessions.delete().where(sessions.c.token_hash == token_hash(previous)))
-        clear_account_window(db, email)
-        token = secrets.token_urlsafe(32)
-        db.execute(sessions.insert().values(
-            token_hash=token_hash(token), organization_id=membership["organization_id"],
-            user_id=account["id"], expires_at=datetime.now(timezone.utc) + EXPIRY,
+        delivery_email = account["login_email"]
+        if not delivery_email and membership["personal"]:
+            challenge, _ = create_login_challenge(db, account["id"], "enroll_pending")
+            return {"stage": "collect_email", "challenge": challenge}
+        if not delivery_email:
+            raise HTTPException(503, "Email verification is not configured for this account.")
+        challenge, code = create_login_challenge(db, account["id"], "login", delivery_email)
+    if code and delivery_email:
+        deliver_login_code(challenge, delivery_email, code, request)
+    return {"stage": "verify_code", "challenge": challenge, "email_hint": masked_email(delivery_email)}
+
+
+@app.post(PREFIX + "/auth/email/enroll", status_code=202)
+def enroll_email(body: Enrollment, request: Request):
+    challenge_token = body.challenge
+    if not challenge_token.isascii():
+        raise HTTPException(401, "This email setup request is invalid or expired.")
+    email = body.email.strip().lower()
+    if not EMAIL.fullmatch(email) or email.endswith(PERSONAL_DOMAIN):
+        raise HTTPException(422, "Enter a valid email address for sign-in codes.")
+    address = request.client.host if request.client is not None else "unknown"
+    if retry_after := reserve_login(email, address, namespace="enroll:"):
+        raise HTTPException(429, "Too many email verification attempts. Try again later.",
+                            headers={"Retry-After": str(retry_after)})
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    digest = token_hash(challenge_token)
+    with Session.begin() as db:
+        challenge = db.execute(select(login_challenges).where(
+            login_challenges.c.token_hash == digest,
+            login_challenges.c.expires_at > func.now(),
+        ).with_for_update()).mappings().first()
+        if challenge is None or challenge["purpose"] not in {"enroll_pending", "enroll_code"}:
+            raise HTTPException(401, "This email setup request is invalid or expired.")
+        used = db.scalar(select(users.c.id).where(
+            users.c.id != challenge["user_id"],
+            (func.lower(users.c.email) == email) | (func.lower(users.c.login_email) == email),
+        ).limit(1))
+        if used is not None:
+            raise HTTPException(409, "That email address is already associated with an account.")
+        db.execute(login_challenges.update().where(login_challenges.c.token_hash == digest).values(
+            purpose="enroll_code", pending_email=email, code_hash=passwords.hash(code),
+            attempts=0, expires_at=datetime.now(timezone.utc) + CHALLENGE_EXPIRY,
         ))
-    response.set_cookie(COOKIE, token, httponly=True, samesite="strict",
+    deliver_login_code(challenge_token, email, code, request)
+    return {"stage": "verify_code", "challenge": challenge_token, "email_hint": masked_email(email)}
+
+
+@app.post(PREFIX + "/auth/verify-login")
+def verify_login(body: LoginCode, request: Request, response: Response):
+    digest = token_hash(body.challenge)
+    address = request.client.host if request.client is not None else "unknown"
+    if retry_after := reserve_login(digest, address, namespace="otp:"):
+        raise HTTPException(429, "Too many verification attempts. Request a new code.",
+                            headers={"Retry-After": str(retry_after)})
+
+    error = None
+    result = None
+    session_token = None
+    try:
+        with Session.begin() as db:
+            challenge = db.execute(select(login_challenges).where(
+                login_challenges.c.token_hash == digest,
+            ).with_for_update()).mappings().first()
+            now = datetime.now(timezone.utc)
+            if (challenge is None or challenge["expires_at"] <= now or
+                    challenge["purpose"] not in {"login", "enroll_code"} or
+                    challenge["attempts"] >= CHALLENGE_ATTEMPTS):
+                error = "The verification code is invalid or expired."
+            else:
+                try:
+                    passwords.verify(challenge["code_hash"], body.code)
+                except VerifyMismatchError:
+                    attempts = challenge["attempts"] + 1
+                    if attempts >= CHALLENGE_ATTEMPTS:
+                        db.execute(login_challenges.delete().where(login_challenges.c.token_hash == digest))
+                    else:
+                        db.execute(login_challenges.update().where(
+                            login_challenges.c.token_hash == digest,
+                        ).values(attempts=attempts))
+                    error = "The verification code is invalid or expired."
+                else:
+                    if challenge["purpose"] == "enroll_code":
+                        db.execute(users.update().where(users.c.id == challenge["user_id"]).values(
+                            login_email=challenge["pending_email"],
+                        ))
+                    account = db.execute(select(
+                        users.c.id, users.c.email,
+                    ).where(users.c.id == challenge["user_id"])).mappings().one()
+                    membership = db.execute(select(
+                        memberships.c.organization_id, memberships.c.role,
+                    ).where(memberships.c.user_id == account["id"])
+                        .order_by(memberships.c.organization_id).limit(1)).mappings().first()
+                    if membership is None:
+                        raise HTTPException(403, "This account has no workspace.")
+                    previous = request.cookies.get(COOKIE)
+                    if previous and len(previous) == 43 and previous.isascii():
+                        db.execute(sessions.delete().where(sessions.c.token_hash == token_hash(previous)))
+                    clear_account_window(db, account["email"])
+                    session_token = secrets.token_urlsafe(32)
+                    db.execute(sessions.insert().values(
+                        token_hash=token_hash(session_token), organization_id=membership["organization_id"],
+                        user_id=account["id"], expires_at=now + EXPIRY,
+                    ))
+                    db.execute(login_challenges.delete().where(login_challenges.c.token_hash == digest))
+                    result = {"email": account["email"], "role": membership["role"]}
+    except IntegrityError as exc:
+        raise HTTPException(409, "That email address is already associated with an account.") from exc
+    if error:
+        raise HTTPException(401, error)
+    if result is None or session_token is None:
+        raise HTTPException(401, "The verification code is invalid or expired.")
+    response.set_cookie(COOKIE, session_token, httponly=True, samesite="strict",
                         secure=os.getenv("DOCUMIND_SECURE_COOKIE") == "1", max_age=int(EXPIRY.total_seconds()))
-    return {"email": account["email"], "role": membership["role"]}
+    return result
 
 
 @app.get(PREFIX + "/auth/me")
@@ -730,7 +890,9 @@ class RagQuery(BaseModel):
 
 
 @app.post(PREFIX + "/rag/search")
-def search_documents(body: RagQuery, current=Depends(team_member)):
+def search_documents(body: RagQuery, current=Depends(actor)):
+    if current["personal"] and body.scope != "document":
+        raise HTTPException(403, "Personal workspaces can search only an individual document.")
     org = current["organization_id"]
     with Session.begin() as db:
         scoped, _ = resolve_scope(db, org, body)
@@ -741,7 +903,9 @@ def search_documents(body: RagQuery, current=Depends(team_member)):
 
 
 @app.post(PREFIX + "/rag/ask")
-def ask_documents(body: RagQuery, current=Depends(team_member)):
+def ask_documents(body: RagQuery, current=Depends(actor)):
+    if current["personal"] and body.scope != "document":
+        raise HTTPException(403, "Personal workspaces can ask only about an individual document.")
     org = current["organization_id"]
     with Session.begin() as db:
         scoped, comparison = resolve_scope(db, org, body)
@@ -762,7 +926,7 @@ def indexed_version(db, org, version_id):
 
 
 @app.get(PREFIX + "/rag/versions/{version_id}/status")
-def index_status(version_id: PathId, current=Depends(team_member)):
+def index_status(version_id: PathId, current=Depends(actor)):
     with Session() as db:
         return indexed_version(db, current["organization_id"], version_id)
 
