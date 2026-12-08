@@ -103,7 +103,7 @@ def start_workflow(db, current, body, request_id):
         return workflow_detail(db, org, existing_run["id"])
     run = {"id": identifier, "organization_id": org, "state": "CREATED"}
     append_step(db, run, "CREATED", "Workflow created for this invoice version.", "created", actor_id)
-    advance(db, run, "QUEUED", "Waiting for a worker to pick up this workflow.", action="started", actor_id=actor_id)
+    advance(db, run, "QUEUED", "Workflow queued for processing.", action="started", actor_id=actor_id)
     audit(db, current, invoice["document_id"], body.invoice_version_id, "workflow_started", identifier, request_id)
     return workflow_detail(db, org, identifier)
 
@@ -261,14 +261,40 @@ def run_one_workflow():
           .limit(1).with_for_update(of=executions, skip_locked=True)).mappings().first()
         if run is None:
             return False
-        if run["state"] == "QUEUED":
-            advance(db, run, "EXTRACTING", "Checking saved invoice and purchase-order text.")
-        elif run["state"] == "EXTRACTING":
-            check_extraction(db, run)
-        elif run["state"] == "MATCHING":
-            match_documents(db, run)
-        elif run["state"] == "INVESTIGATING":
-            prepare_review(db, run)
-        else:
-            advance(db, run, "COMPLETED", "An authorized finance reviewer recorded a decision.")
+        process_step(db, run)
         return True
+
+
+def process_step(db, run):
+    if run["state"] == "QUEUED":
+        advance(db, run, "EXTRACTING", "Checking saved invoice and purchase-order text.")
+    elif run["state"] == "EXTRACTING":
+        check_extraction(db, run)
+    elif run["state"] == "MATCHING":
+        match_documents(db, run)
+    elif run["state"] == "INVESTIGATING":
+        prepare_review(db, run)
+    else:
+        advance(db, run, "COMPLETED", "An authorized finance reviewer recorded a decision.")
+
+
+def progress_inline(db, org, identifier):
+    """Drive one hosted workflow using its existing durable transitions."""
+    for _ in range(len(ACTIVE) + 1):
+        run = db.execute(executions.select().where(
+            executions.c.organization_id == org, executions.c.id == identifier,
+        ).with_for_update()).mappings().first()
+        if run is None:
+            return
+        if run["state"] == "AWAITING_REVIEW":
+            decided = db.scalar(select(review_decisions.c.id).where(
+                review_decisions.c.organization_id == org, review_decisions.c.case_id == run["review_case_id"],
+            ).limit(1))
+            if decided:
+                process_step(db, run)
+            return
+        if run["state"] not in ACTIVE:
+            return
+        process_step(db, run)
+        if db.scalar(select(executions.c.state).where(executions.c.id == identifier)) == run["state"]:
+            return

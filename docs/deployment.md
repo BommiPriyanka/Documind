@@ -54,9 +54,10 @@ and provision the first account there if needed. Point the Vercel rewrite above 
 
 In this mode the API saves original PDFs in the bucket and extracts text before returning from an
 upload. It accepts digital PDFs up to 5 MiB and 10 pages, including new versions. The API builds the keyword index on upload and can index existing
-readable pages when a user searches or asks a question. The standalone demo does not run automated
-workflows or OCR. Local mode continues to use the private
-directory and worker when these variables are unset. If you reuse a database with documents originally
+readable pages when a user searches or asks a question. The API advances workflows through matching
+and evidence preparation, then waits for a finance reviewer to record a decision. Open the details of an
+older queued workflow to resume it. The hosted upload path requires digital text. Local mode uses the
+private directory and worker, including OCR for scanned pages. If you reuse a database with documents originally
 uploaded to your Mac, copy their original PDFs to the private bucket under the same storage keys before
 trying to view them through Render.
 

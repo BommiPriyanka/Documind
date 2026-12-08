@@ -22,7 +22,8 @@ type Workflow = ListRow & {
   review: { status: string; decisions: Decision[] } | null;
 }
 type DocumentChoice = { id: number; version_id: number; filename: string; status: string }
-const active = new Set<State>(['QUEUED', 'EXTRACTING', 'MATCHING', 'INVESTIGATING'])
+const stages: State[] = ['QUEUED', 'EXTRACTING', 'MATCHING', 'INVESTIGATING', 'AWAITING_REVIEW', 'COMPLETED']
+const active = new Set<State>(stages.slice(0, 4))
 const stillRunning = (state: State) => active.has(state) || state === 'AWAITING_REVIEW'
 const time = (value: string) => new Date(value).toLocaleString()
 
@@ -114,7 +115,7 @@ export function NewWorkflow() {
 
   return <>
     <BackButton fallback="/workflows" />
-    <header><div><h1>Start workflow</h1><p>Choose the invoice version to process.</p></div></header>
+    <header><div><h1>Start workflow</h1><p>Match an invoice to its purchase order and send the comparison to finance review.</p></div></header>
     <form className="panel compare-form" onSubmit={submit}>
       <label>Invoice<select aria-label="Invoice" value={invoice} onChange={event => setInvoice(event.target.value)} required>
         <option value="" disabled>Choose an invoice</option>
@@ -141,10 +142,11 @@ export function NewWorkflow() {
         <label>Absolute tolerance<input name="absolute" type="number" min="0" step="0.0001" defaultValue="0" required /></label>
         <label>Percentage tolerance<input name="percentage" type="number" min="0" max="100" step="0.0001" defaultValue="0" required /></label>
       </div>
+      <p className="workflow-help">Use 0 in both fields for an exact match. If you enter both limits, matching permits the larger of the fixed amount and the percentage of the PO value.</p>
       {(error != null || invoices.error || orders.error) && <p role="alert" className="error">
         {message(error ?? invoices.error ?? orders.error)}
       </p>}
-      <button disabled={busy || !invoice}>{busy ? 'Queuing workflow…' : 'Start workflow'}</button>
+      <button disabled={busy || !invoice}>{busy ? 'Starting workflow…' : 'Start workflow'}</button>
     </form>
   </>
 }
@@ -186,16 +188,23 @@ export function WorkflowDetail({ canManage }: { canManage: boolean }) {
   if (!workflow.data) return <p role="alert" className="error">{message(workflow.error)}</p>
   const run = workflow.data
   const poVersion = run.po_version_id ?? run.requested_po_version_id
+  const currentStage = stages.indexOf(run.state)
   return <>
     <BackButton fallback="/workflows" />
     <header><div><h1>{run.invoice_filename}</h1><p>Invoice matching workflow</p></div>
       <span role="status" className="status">{states[run.state]}</span></header>
+    {currentStage >= 0 && <ol className="panel workflow-progress" aria-label="Workflow progress">
+      {stages.map((stage, index) => <li key={stage} aria-current={index === currentStage ? 'step' : undefined}
+        className={index < currentStage ? 'workflow-stage-done' : undefined}>
+        <span aria-hidden="true">{index < currentStage ? '✓' : index + 1}</span>{states[stage]}
+      </li>)}
+    </ol>}
     <div className="panel workflow-links">
       <DetailLink to={'/documents/' + run.invoice_document_id + '?version=' + run.invoice_version_id}>Invoice PDF</DetailLink>
       {run.po_document_id && poVersion && <DetailLink to={'/documents/' + run.po_document_id + '?version=' + poVersion}>
         {run.po_filename}
       </DetailLink>}
-      {run.comparison_id && <DetailLink to={'/matching/' + run.comparison_id}>
+      {run.comparison_id && <DetailLink className={run.state === 'AWAITING_REVIEW' ? 'button' : undefined} to={'/matching/' + run.comparison_id}>
         {run.review ? 'Open comparison and review' : 'Open saved comparison'}
       </DetailLink>}
       {canManage && active.has(run.state) && <button disabled={busy} onClick={() => void command('cancel')}>Cancel workflow</button>}
@@ -222,7 +231,7 @@ export function WorkflowDetail({ canManage }: { canManage: boolean }) {
       <div className="section-title"><h2>Timeline</h2>{run.retry_count > 0 && <p>Retries used: {run.retry_count} of 3</p>}</div>
       <ol className="workflow-timeline">{run.timeline.map(step => <li key={step.id}>
         <strong>{states[step.state]}</strong><p>{step.message}</p>
-        <small>{step.actor_email ?? 'Worker'} · {time(step.created_at)}</small>
+        <small>{step.actor_email ?? 'System'} · {time(step.created_at)}</small>
       </li>)}</ol>
     </section>
   </>

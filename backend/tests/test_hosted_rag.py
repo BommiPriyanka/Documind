@@ -44,6 +44,16 @@ def test_hosted_index_recovery_and_ad_hoc_pair(monkeypatch):
         assert "2 more units" in asked.json()["answer"]
         assert {hit["version_id"] for hit in asked.json()["citations"]} == {invoice, po}
 
+        invoice_total = client.post("/api/v1/rag/ask", json={**body, "text": "What is the invoice total?"}).json()
+        assert "6,000" in invoice_total["answer"]
+        assert {hit["version_id"] for hit in invoice_total["citations"]} == {invoice}
+        po_total = client.post("/api/v1/rag/ask", json={**body, "text": "What is the PO total?"}).json()
+        assert "5,000" in po_total["answer"]
+        assert {hit["version_id"] for hit in po_total["citations"]} == {po}
+        reference = client.post("/api/v1/rag/ask", json={**body, "text": "What PO number is on the invoice?"}).json()
+        assert "PO-101" in reference["answer"]
+        assert {hit["version_id"] for hit in reference["citations"]} == {invoice}
+
 
 def test_model_requires_exact_quote_from_supplied_excerpt(monkeypatch):
     monkeypatch.setenv("DOCUMIND_HOSTED_RAG", "1")

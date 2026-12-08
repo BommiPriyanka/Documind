@@ -111,9 +111,11 @@ def search(db, org, scoped, question):
         query = reduce(lambda left, right: left.op("||")(right), queries)
         keyword_match = document_chunks.c.keywords.op("@@")(query)
         substrings = [document_chunks.c.source_text.op("~*")(pattern) for pattern in patterns]
-        rank = func.ts_rank_cd(document_chunks.c.keywords, query)
+        matched_terms = [case((document_chunks.c.keywords.op("@@")(token_query), 1), else_=0)
+                         for token_query in queries]
+        rank = 4 * reduce(add, matched_terms) + func.ts_rank_cd(document_chunks.c.keywords, query)
         if substrings:
-            rank = rank + reduce(add, (case((hit, 2), else_=0) for hit in substrings))
+            rank = rank + reduce(add, (case((hit, 8), else_=0) for hit in substrings))
         keyword_rows = db.execute(base.where(or_(keyword_match, *substrings)).order_by(
             rank.desc(), document_chunks.c.id,
         ).limit(LIMIT)).mappings().all()

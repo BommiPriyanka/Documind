@@ -209,7 +209,7 @@ def passage_answer(question, passages, mode):
 
 
 def requested_amount(query):
-    if re.search(r"\b(?:when|where|which page|terms|rate)\b", query):
+    if re.search(r"\b(?:when|where|which page|terms|rate|line total|unit price|per unit|each)\b", query):
         return None
     for field, pattern in (
         ("printed_total", r"\b(?:grand total|printed total|grand amount|amount due)\b"),
@@ -228,6 +228,9 @@ def answer(db, org, scoped, comparison, scope_name, question):
     query = question.casefold()
     docs = relevant_docs(db, org, scoped, comparison, scope_name, question)
     retrieved = None
+    evidence_scope = scoped
+    if comparison and len(docs) == 1:
+        evidence_scope = select(scoped).where(scoped.c.version_id == docs[0]["version_id"]).subquery()
     if comparison and re.search(r"\b(?:compare|match|differences?|discrepanc\w+)\b", query) and not re.search(r"\b(?:higher|lower)\b", query):
         findings = [entry for entry in comparison["findings"] if entry["severity"] == "discrepancy"]
         citations = []
@@ -253,10 +256,16 @@ def answer(db, org, scoped, comparison, scope_name, question):
         ]
         answer_data = cumulative(db, org, purchase_orders[0] if len(purchase_orders) == 1 else None)
     elif re.search(r"\b(?:po|purchase order)\s+(?:reference|number|no)\b", query):
+        if comparison and re.search(r"\binvoice\b", query):
+            docs = [doc for doc in docs if doc.get("kind") == "invoice"]
+            evidence_scope = select(scoped).where(
+                scoped.c.version_id == comparison["invoice"]["version_id"],
+            ).subquery()
         field = "document_number" if docs and all(doc.get("kind") == "purchase_order" for doc in docs) else "po_reference"
         answer_data = field_answer(docs, field)
     elif re.search(r"\binvoice\s+(?:number|no|id)\b", query):
-        answer_data = field_answer(docs, "document_number")
+        evidence_scope = select(scoped).where(scoped.c.kind == "invoice").subquery()
+        answer_data = field_answer([doc for doc in docs if doc.get("kind") == "invoice"], "document_number")
     elif field := requested_amount(query):
         answer_data = field_answer(docs, field)
     else:
@@ -265,11 +274,11 @@ def answer(db, org, scoped, comparison, scope_name, question):
         if verified and verified["status"] == "answered":
             answer_data = verified
         else:
-            retrieved = search(db, org, scoped, question)
+            retrieved = search(db, org, evidence_scope, question)
             mode, passages = retrieved
             answer_data = passage_answer(question, passages, mode)
     if answer_data["status"] == "abstained":
-        mode, passages = retrieved or search(db, org, scoped, question)
+        mode, passages = retrieved or search(db, org, evidence_scope, question)
         if synthesized := model_answer(question, passages[:8]):
             answer_data = result(*synthesized, mode="hosted_rag")
         elif answer_data["retrieval"] == "structured":

@@ -100,3 +100,33 @@ def test_missing_po_retry_cancel_concurrent_claim_and_rollback(monkeypatch):
         assert client.post(cancel, json=operation).json()["state"] == "CANCELLED"
         assert client.post(cancel, json=operation).json()["state"] == "CANCELLED"
         assert not workflows.run_one_workflow()
+
+
+def test_hosted_workflow_reaches_review_and_completes_without_worker(monkeypatch):
+    if not engine.url.database.startswith("documind_test_"):
+        pytest.skip("Select a fresh migrated documind_test_* PostgreSQL database.")
+    monkeypatch.setenv("DOCUMIND_PROCESSING_MODE", "inline")
+    organization = str(uuid4())
+    headers = {"X-DocuMind-Request": "1"}
+    with TestClient(app, headers=headers) as analyst, TestClient(app, headers=headers) as reviewer:
+        for client, role in ((analyst, "analyst"), (reviewer, "reviewer")):
+            auth = {"email": f"{uuid4()}@example.test", "password": "synthetic-workflow-only"}
+            create_account(auth["email"], auth["password"], organization, role)
+            assert client.post("/api/v1/auth/sign-in", json=auth).status_code == 200
+        invoice = upload(analyst, "invoice", "Invoice INV-891\nVendor: Example Supplies\nTotal: INR 6000")
+        po = upload(analyst, "purchase_order", "Purchase order PO-891\nVendor: Example Supplies\nTotal: INR 5000")
+        payload = {"operation_id": str(uuid4()), "invoice_version_id": invoice, "po_version_id": po}
+        response = analyst.post("/api/v1/workflows", json=payload)
+        assert response.status_code == 202, response.text
+        run = response.json()
+        assert run["state"] == "AWAITING_REVIEW"
+        assert run["comparison_id"] and run["review_case_id"]
+        duplicate = analyst.post("/api/v1/workflows", json=payload).json()
+        assert duplicate["id"] == run["id"]
+        assert duplicate["timeline"] == run["timeline"]
+        url = f"/api/v1/reviews/{run['review_case_id']}/decision"
+        decision = {"operation_id": str(uuid4()), "decision": "correction_requested", "reason": "Verify totals"}
+        assert analyst.post(url, json=decision).status_code == 403
+        assert reviewer.post(url, json=decision).status_code == 201
+        listing = analyst.get("/api/v1/workflows?state=COMPLETED").json()
+        assert listing["items"][0]["id"] == run["id"]

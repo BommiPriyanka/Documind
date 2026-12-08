@@ -34,7 +34,7 @@ from .matching_repository import create_comparison, existing, suggestions
 from .models import (WORKFLOW_STATES, documents, indexing_jobs, jobs, matching_results, memberships, organizations,
                      pages, review_cases, review_questions, sessions, users, versions, workflow_executions)
 from .workflows import command as workflow_command
-from .workflows import start_workflow, workflow_detail, workflow_query
+from .workflows import progress_inline, start_workflow, workflow_detail, workflow_query
 from .retrieval import index_summary, resolve_scope, search
 from .reconciliation import comparison_csv
 from .reviews import (answer_question, ask_analyst, assign_case, case_query, dashboard_counts,
@@ -641,7 +641,17 @@ def decide_review(request: Request, identifier: PathId, body: DecisionRequest, c
     if current["role"] != "reviewer":
         raise HTTPException(403, "Only a finance reviewer can record a decision.")
     with Session.begin() as db:
-        return record_decision(db, current, identifier, body, request.state.request_id)
+        decision = record_decision(db, current, identifier, body, request.state.request_id)
+        if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+            org = current["organization_id"]
+            runs = db.scalars(select(workflow_executions.c.id).where(
+                workflow_executions.c.organization_id == org,
+                workflow_executions.c.review_case_id == identifier,
+                workflow_executions.c.state == "AWAITING_REVIEW",
+            ).order_by(workflow_executions.c.id)).all()
+            for run_id in runs:
+                progress_inline(db, org, run_id)
+        return decision
 
 
 class AssignmentRequest(BaseModel):
@@ -789,7 +799,11 @@ class WorkflowCommand(BaseModel):
 @app.post(PREFIX + "/workflows", status_code=202)
 def create_workflow(request: Request, body: WorkflowRequest, current=Depends(team_contributor)):
     with Session.begin() as db:
-        return start_workflow(db, current, body, request.state.request_id)
+        run = start_workflow(db, current, body, request.state.request_id)
+        if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+            progress_inline(db, current["organization_id"], run["id"])
+            return workflow_detail(db, current["organization_id"], run["id"])
+        return run
 
 
 @app.get(PREFIX + "/workflows")
@@ -813,6 +827,10 @@ def workflows(state: str = Query("all", max_length=24), offset: int = Query(0, g
 
 @app.get(PREFIX + "/workflows/{identifier}")
 def get_workflow(identifier: PathId, current=Depends(team_member)):
+    if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+        with Session.begin() as db:
+            progress_inline(db, current["organization_id"], identifier)
+            return workflow_detail(db, current["organization_id"], identifier)
     with Session() as db:
         db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         return workflow_detail(db, current["organization_id"], identifier)
@@ -824,7 +842,11 @@ def change_workflow(request: Request, identifier: PathId, action: Literal["cance
     action_key = "cancelled" if action == "cancel" else "retried"
     try:
         with Session.begin() as db:
-            return workflow_command(db, current, identifier, action_key, body.operation_id, request.state.request_id)
+            run = workflow_command(db, current, identifier, action_key, body.operation_id, request.state.request_id)
+            if action == "retry" and os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
+                progress_inline(db, current["organization_id"], identifier)
+                return workflow_detail(db, current["organization_id"], identifier)
+            return run
     except IntegrityError as exc:
         raise HTTPException(409, "This workflow request identifier has already been used.") from exc
 
