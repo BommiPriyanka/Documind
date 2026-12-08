@@ -443,11 +443,16 @@ function Detail({ account }: { account: Account }) {
   </>
 }
 
+function isSessionConnectionError(error: unknown) {
+  return error instanceof TypeError || (error instanceof RequestError && [502, 503, 504].includes(error.status))
+}
+
 function App() {
   const { pathname } = useLocation()
   const session = useQuery({
     queryKey: ['session'],
     enabled: pathname !== '/activate',
+    retry: (failures, error) => failures < 3 && isSessionConnectionError(error),
     queryFn: async () => {
       try { return await api<Account>('/auth/me') }
       catch (error) { if (error instanceof RequestError && error.status === 401) return null; throw error }
@@ -455,8 +460,14 @@ function App() {
   })
   if (pathname === '/activate') return <ActivateAccount />
   if (session.isPending) return <main className="login" role="status">Loading workspace…</main>
-  if (session.error) return <main className="login"><div><ErrorMessage error={session.error} />
-    <button onClick={() => void session.refetch()}>Retry</button></div></main>
+  if (session.error) return <main className="login"><div>
+    {isSessionConnectionError(session.error)
+      ? <p role="alert" className="error">Couldn’t connect to DocuMind. Try again in a moment.</p>
+      : <ErrorMessage error={session.error} />}
+    <button disabled={session.isFetching} onClick={() => void session.refetch()}>
+      {session.isFetching ? 'Connecting…' : 'Retry'}
+    </button>
+  </div></main>
   if (!session.data) return <SignIn />
   const account = session.data
   return <Workspace account={account}><Routes>
