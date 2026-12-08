@@ -535,16 +535,33 @@ function App() {
   const session = useQuery({
     queryKey: ['session'],
     enabled: pathname !== '/activate',
-    retry: (failures, error) => failures < 3 && isSessionConnectionError(error),
-    queryFn: async () => {
-      try { return await api<Account>('/auth/me') }
-      catch (error) { if (error instanceof RequestError && error.status === 401) return null; throw error }
+    retry: (failures, error) => failures < 3 &&
+      !(error instanceof RequestError && error.status === 504) && isSessionConnectionError(error),
+    queryFn: async ({ signal }) => {
+      const controller = new AbortController()
+      const timeoutId = window.setTimeout(() => controller.abort(), 20_000)
+      const abort = () => controller.abort()
+      signal.addEventListener('abort', abort, { once: true })
+      try {
+        return await api<Account>('/auth/me', { signal: controller.signal })
+      } catch (error) {
+        if (controller.signal.aborted && !signal.aborted) {
+          throw new RequestError('The backend API did not respond in time.', 504)
+        }
+        if (error instanceof RequestError && error.status === 401) return null
+        throw error
+      } finally {
+        window.clearTimeout(timeoutId)
+        signal.removeEventListener('abort', abort)
+      }
     },
   })
   if (pathname === '/activate') return <ActivateAccount />
   if (session.isPending) return <main className="login" role="status">Loading workspace…</main>
   if (session.error) return <main className="login"><div>
-    {isSessionConnectionError(session.error)
+    {session.error instanceof RequestError && session.error.status === 504
+      ? <p role="alert" className="error">The backend API did not respond. Check that the service is running, then retry.</p>
+      : isSessionConnectionError(session.error)
       ? <p role="alert" className="error">Couldn’t connect to DocuMind. Try again in a moment.</p>
       : <ErrorMessage error={session.error} />}
     <button disabled={session.isFetching} onClick={() => void session.refetch()}>
