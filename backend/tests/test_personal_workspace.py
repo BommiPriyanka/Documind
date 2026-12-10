@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from app.database import Session, engine
 from app.main import app
 from app.models import users
-from auth_test_support import sent_codes, sign_in
+from auth_test_support import sign_in
 from test_workflows import upload
 
 
@@ -69,20 +69,9 @@ def test_public_accounts_are_isolated_from_each_other_and_team_features(monkeypa
         with Session.begin() as db:
             db.execute(users.update().where(users.c.email == credentials["username"] +
                                            "@personal.documind.invalid").values(login_email=None))
-        started = first.post("/api/v1/auth/sign-in", json={
+        signed_in = first.post("/api/v1/auth/sign-in", json={
             "email": credentials["username"], "password": credentials["password"],
         })
-        assert started.status_code == 202
-        assert started.json()["stage"] == "collect_email"
-        assert first.get("/api/v1/auth/me").status_code == 401
-        enrolled = first.post("/api/v1/auth/email/enroll", json={
-            "challenge": started.json()["challenge"], "email": credentials["email"],
-        })
-        assert enrolled.status_code == 202
-        code = sent_codes[-1][1]
-        verified = first.post("/api/v1/auth/verify-login", json={
-            "challenge": enrolled.json()["challenge"], "code": code,
-        })
-        assert verified.status_code == 200
+        assert signed_in.status_code == 200
         assert first.get("/api/v1/auth/me").json()["email"] == \
             credentials["username"] + "@personal.documind.invalid"

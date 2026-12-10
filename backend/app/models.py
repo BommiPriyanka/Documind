@@ -294,20 +294,6 @@ login_windows = Table(
     Column("expires_at", DateTime(timezone=True), nullable=False, index=True),
 )
 
-login_challenges = Table(
-    "login_challenges", metadata,
-    Column("token_hash", String(64), primary_key=True),
-    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-    Column("purpose", Text, nullable=False),
-    Column("pending_email", Text),
-    Column("code_hash", Text, nullable=False),
-    Column("attempts", Integer, nullable=False, server_default="0"),
-    Column("expires_at", DateTime(timezone=True), nullable=False, index=True),
-    created(),
-    CheckConstraint("purpose IN ('login', 'enroll_pending', 'enroll_code')", name="login_challenge_purpose"),
-    CheckConstraint("attempts BETWEEN 0 AND 5", name="login_challenge_attempts"),
-)
-
 workspace_invitations = Table(
     "workspace_invitations", metadata, key(), created(),
     Column("organization_id", BigInteger, nullable=False),

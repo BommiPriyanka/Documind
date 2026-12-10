@@ -14,7 +14,7 @@ from app.ingestion import MAX_BYTES, MAX_PAGES
 from app.main import COOKIE, app, token_hash
 from app.models import login_windows, sessions
 from app.security import API_BODY_LIMIT, LOGIN_ACCOUNT_LIMIT, purge_expired_authentication
-from auth_test_support import sent_codes, sign_in
+from auth_test_support import sign_in
 
 PREFIX = "/api/v1"
 HEADERS = {"X-DocuMind-Request": "1"}
@@ -102,28 +102,18 @@ def test_cookie_rotation_expiry_revocation_and_https_flags(monkeypatch):
             assert signed_out.get(PREFIX + "/auth/me").status_code == 401
 
 
-def test_sign_in_requires_a_one_time_email_code_before_creating_a_session():
+def test_password_sign_in_creates_session_without_email_verification():
     isolated()
-    auth = {"email": "otp@example.test", "password": "synthetic-otp-test"}
-    create_account(auth["email"], auth["password"], "Email Verification", "analyst")
+    auth = {"email": "password-only@example.test", "password": "synthetic-password-only"}
+    create_account(auth["email"], auth["password"], "Password Only", "analyst")
     with TestClient(app, headers=HEADERS) as client:
-        started = client.post(PREFIX + "/auth/sign-in", json=auth)
-        assert started.status_code == 202
-        assert started.json()["stage"] == "verify_code"
-        assert client.cookies.get(COOKIE) is None
-        assert client.get(PREFIX + "/auth/me").status_code == 401
-
-        code = sent_codes[-1][1]
-        assert code not in started.text
-        wrong_code = "999999" if code != "999999" else "888888"
-        body = {"challenge": started.json()["challenge"], "code": wrong_code}
-        assert client.post(PREFIX + "/auth/verify-login", json=body).status_code == 401
-
-        verified = client.post(PREFIX + "/auth/verify-login", json={**body, "code": code})
-        assert verified.status_code == 200
-        assert verified.headers["Set-Cookie"]
+        response = client.post(PREFIX + "/auth/sign-in", json=auth)
+        assert response.status_code == 200
+        assert response.json() == {"email": auth["email"], "role": "analyst", "personal": False}
+        assert response.headers["Set-Cookie"]
+        assert client.cookies.get(COOKIE)
         assert client.get(PREFIX + "/auth/me").status_code == 200
-        assert client.post(PREFIX + "/auth/verify-login", json={**body, "code": code}).status_code == 401
+        assert client.post(PREFIX + "/auth/verify-login", json={}).status_code == 404
 
 
 def test_login_throttle_survives_clients_and_stores_only_bucket_hashes():

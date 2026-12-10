@@ -22,7 +22,6 @@ import './style.css'
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 type Account = { email: string; personal?: boolean; role: keyof typeof roles }
 type AuthOptions = { public_signup: boolean; upload_limit_mib: number; upload_page_limit: number; digital_only: boolean }
-type LoginStart = { stage: 'collect_email' | 'verify_code'; challenge: string; email_hint?: string }
 const authOptions = { queryKey: ['auth-options'], queryFn: () => api<AuthOptions>('/auth/options') }
 
 type Page = { page_number: number; text: string; method: string; warning: string | null }
@@ -59,11 +58,7 @@ function SignIn() {
   const cache = useQueryClient()
   const options = useQuery(authOptions)
   const [signingUp, setSigningUp] = useState(false)
-  const [creatingAccount, setCreatingAccount] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
-  const [step, setStep] = useState<'credentials' | 'email' | 'code'>('credentials')
-  const [challenge, setChallenge] = useState('')
-  const [emailHint, setEmailHint] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   async function submitCredentials(event: FormEvent<HTMLFormElement>) {
@@ -82,56 +77,15 @@ function SignIn() {
           }),
         })
         setSigningUp(false)
-        setCreatingAccount(true)
         identity = String(fields.username ?? '')
       }
-      const result = await api<LoginStart>('/auth/sign-in', {
+      await api<Account>('/auth/sign-in', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: identity, password: fields.password }),
       })
-      setChallenge(result.challenge)
-      setEmailHint(result.email_hint ?? '')
-      setStep(result.stage === 'collect_email' ? 'email' : 'code')
-    } catch (failure) { setError(failure) }
-    finally { setBusy(false) }
-  }
-  async function submitEmail(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      const fields = Object.fromEntries(new FormData(event.currentTarget))
-      const result = await api<LoginStart>('/auth/email/enroll', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ challenge, email: fields.email }),
-      })
-      setChallenge(result.challenge)
-      setEmailHint(result.email_hint ?? '')
-      setStep('code')
-    } catch (failure) { setError(failure) }
-    finally { setBusy(false) }
-  }
-  async function submitCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      const fields = Object.fromEntries(new FormData(event.currentTarget))
-      await api('/auth/verify-login', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ challenge, code: fields.code }),
-      })
-      setCreatingAccount(false)
       await cache.invalidateQueries({ queryKey: ['session'] })
     } catch (failure) { setError(failure) }
     finally { setBusy(false) }
-  }
-  function backToCredentials() {
-    setStep('credentials')
-    setChallenge('')
-    setEmailHint('')
-    setCreatingAccount(false)
-    setError(null)
   }
   return <main className="login">
     <div className="login-shell">
@@ -155,7 +109,7 @@ function SignIn() {
           </div>
         </div>
       </section>
-      {step === 'credentials' && <form onSubmit={submitCredentials}>
+      <form onSubmit={submitCredentials}>
         <h1>{signingUp ? 'Create an account' : 'Sign in'}</h1>
         <p>{signingUp ? 'Get a private workspace for invoices and purchase orders.' : 'Access your DocuMind workspace.'}</p>
         <label>{signingUp ? 'Username' : options.data?.public_signup ? 'Email or username' : 'Email'}
@@ -168,7 +122,7 @@ function SignIn() {
             pattern={signingUp ? '[a-zA-Z0-9][a-zA-Z0-9_\\-]{2,31}' : undefined} required />
         </label>
         {signingUp && <small id="username-format">Start with a letter or number. Use 3–32 letters, numbers, hyphens, or underscores.</small>}
-        {signingUp && <label>Email for sign-in codes<input name="contact_email" type="email"
+        {signingUp && <label>Contact email<input name="contact_email" type="email"
           autoComplete="email" maxLength={254} required /></label>}
         <label>Password<span className="password-input">
           <input name="password" type={showPassword ? 'text' : 'password'}
@@ -187,28 +141,7 @@ function SignIn() {
           setShowPassword(false)
           setError(null)
         }}>{signingUp ? 'Back to sign in' : 'Create a personal account'}</button>}
-      </form>}
-      {step === 'email' && <form onSubmit={submitEmail}>
-        <h1>Add a sign-in email</h1>
-        <p>Enter an email address where we can send your verification code.</p>
-        <label>Email address<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
-        <ErrorMessage error={error} />
-        <button disabled={busy}>{busy ? 'Sending code…' : 'Send verification code'}</button>
-        <button type="button" className="source-link" disabled={busy} onClick={backToCredentials}>Back to sign in</button>
-      </form>}
-      {step === 'code' && <form onSubmit={submitCode}>
-        <h1>{creatingAccount ? 'Verify your email' : 'Check your email'}</h1>
-        <p>{creatingAccount
-          ? <>Enter the 6-digit code sent to <strong>{emailHint}</strong> to finish creating your account. It expires in 10 minutes.</>
-          : <>Enter the 6-digit code sent to <strong>{emailHint}</strong>. It expires in 10 minutes.</>}</p>
-        <label>Verification code<input name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
-          pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>
-        <ErrorMessage error={error} />
-        <button disabled={busy}>{busy ? 'Verifying…' : creatingAccount ? 'Verify email and create account' : 'Verify and sign in'}</button>
-        <button type="button" className="source-link" disabled={busy} onClick={backToCredentials}>
-          Back to sign in
-        </button>
-      </form>}
+      </form>
     </div>
   </main>
 }

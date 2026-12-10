@@ -7,7 +7,6 @@ import { chromium } from 'playwright-core'
 const base = process.env.DOCUMIND_BROWSER_URL
 const accountsFile = process.env.DOCUMIND_BROWSER_ACCOUNTS
 const executablePath = process.env.DOCUMIND_CHROMIUM
-const mailpit = process.env.DOCUMIND_BROWSER_MAILPIT_URL ?? 'http://127.0.0.1:8025'
 
 function fixture(name) {
   return fileURLToPath(new URL('../../fixtures/' + name, import.meta.url))
@@ -17,30 +16,8 @@ async function signIn(page, account, path) {
   await page.goto(base + path)
   await page.getByLabel('Email').fill(account.email)
   await page.getByLabel('Password', { exact: true }).fill(account.password)
-  const requestedAt = Date.now()
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await completeEmailCode(page, requestedAt)
-}
-
-async function completeEmailCode(page, requestedAt) {
-  await page.getByRole('heading', { name: /Check your email|Verify your email/ }).waitFor()
-  const deadline = Date.now() + 20_000
-  let code
-  while (Date.now() < deadline && !code) {
-    const inbox = await fetch(mailpit + '/api/v1/messages?limit=20').then(response => response.json())
-    for (const message of inbox.messages ?? []) {
-      if (Date.parse(message.Created) < requestedAt) continue
-      const full = await fetch(mailpit + '/api/v1/message/' + encodeURIComponent(message.ID))
-        .then(response => response.json())
-      const content = [full.Text, full.HTML].filter(Boolean).join(' ').replace(/<[^>]*>/g, ' ')
-      code = content.match(/sign-in code is\s+([0-9]{6})/i)?.[1]
-      if (code) break
-    }
-    if (!code) await new Promise(resolve => setTimeout(resolve, 400))
-  }
-  assert.ok(code, 'No sign-in code arrived in Mailpit.')
-  await page.getByLabel('Verification code').fill(code)
-  await page.getByRole('button', { name: 'Verify and sign in' }).click()
+  await page.locator('.workspace').waitFor()
 }
 
 async function upload(page, filename, kind) {
@@ -194,7 +171,7 @@ test('personal signup and document comparison stay usable on mobile', {
     await page.goto(base)
     await page.getByRole('button', { name: 'Create a personal account' }).click()
     await page.getByLabel('Username', { exact: true }).fill('mobile-personal')
-    await page.getByLabel('Email for sign-in codes').fill('mobile-personal@example.test')
+    await page.getByLabel('Contact email').fill('mobile-personal@example.test')
     await page.getByLabel('Password', { exact: true }).fill('synthetic-mobile-only')
     const password = page.getByLabel('Password', { exact: true })
     assert.equal(await password.getAttribute('type'), 'password')
@@ -202,9 +179,8 @@ test('personal signup and document comparison stay usable on mobile', {
     assert.equal(await password.getAttribute('type'), 'text')
     await page.getByRole('button', { name: 'Hide password' }).click()
     assert.equal(await password.getAttribute('type'), 'password')
-    const requestedAt = Date.now()
     await page.getByRole('button', { name: 'Create account', exact: true }).click()
-    await completeEmailCode(page, requestedAt)
+    await page.locator('.workspace').waitFor()
     await page.getByRole('heading', { name: 'Document library' }).waitFor()
     await page.getByRole('button', { name: 'Open navigation' }).click()
     assert.equal(await page.getByRole('link', { name: 'Review queue' }).count(), 0)

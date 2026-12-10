@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .database import Session
 from .ingestion import MAX_BYTES
-from .models import login_challenges, login_windows, sessions
+from .models import login_windows, sessions
 
 LOGIN_WINDOW_SECONDS = 600
 LOGIN_ACCOUNT_LIMIT = 8
@@ -92,5 +92,4 @@ def clear_account_window(db, email):
 def purge_expired_authentication():
     with Session.begin() as db:
         db.execute(sessions.delete().where(sessions.c.expires_at <= func.now()))
-        db.execute(login_challenges.delete().where(login_challenges.c.expires_at <= func.now()))
         db.execute(login_windows.delete().where(login_windows.c.expires_at <= func.now()))

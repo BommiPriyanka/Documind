@@ -16,7 +16,7 @@ docker compose --env-file deploy/.env.production -f deploy/compose.yaml exec api
   python -m app.accounts admin@example.test "Finance" --role admin
 ```
 
-Check `https://<api-hostname>/api/v1/ready` for a 200 response before connecting Vercel. Create a reviewer and an analyst for the initial verification.
+Check `https://<api-hostname>/api/v1/ready` for a 200 response before connecting Vercel. Create a reviewer and an analyst for the initial sign-in check.
 
 ## Connect Vercel
 
@@ -48,16 +48,11 @@ migrations at startup, before binding the API port, and accepts Render's `PORT` 
 | `SUPABASE_STORAGE_BUCKET` | Name of your private PDF bucket |
 | `SUPABASE_STORAGE_KEY` | Server-side Supabase secret or legacy service-role key |
 | `DOCUMIND_PROCESSING_MODE` | `inline` |
-| `DOCUMIND_SMTP_HOST` | SMTP relay hostname, such as `smtp.resend.com` |
-| `DOCUMIND_SMTP_PORT` | `587` |
-| `DOCUMIND_SMTP_STARTTLS` | `1` |
-| `DOCUMIND_SMTP_FROM` | Sender address verified with the SMTP provider |
-| `DOCUMIND_SMTP_USERNAME` | SMTP username (`resend` for Resend) |
-| `DOCUMIND_SMTP_PASSWORD` | SMTP password or provider API key |
 
 Keep the Data API disabled and the PDF bucket private. The storage key and database URL belong on Render.
 Apply Alembic migrations from a trusted shell connected to the same database before starting Render,
 and provision the first account there if needed. Point the Vercel rewrite above to the Render HTTPS origin.
+Sign-in is password-only; no email delivery configuration is required.
 
 In this mode the API saves original PDFs in the bucket and extracts text before returning from an
 upload. It accepts digital PDFs up to 5 MiB and 10 pages, including new versions. The API builds the keyword index on upload and can index existing
@@ -68,7 +63,7 @@ private directory and worker, including OCR for scanned pages. If you reuse a da
 uploaded to your Mac, copy their original PDFs to the private bucket under the same storage keys before
 trying to view them through Render.
 
-After deployment, sign in on the Vercel site, upload the synthetic digital invoice, check its page text,
+After deployment, sign in on the Vercel site with the account password, upload the synthetic digital invoice, check its page text,
 refresh, and open the original PDF. Verify the object in Supabase Storage and the page rows in the Table Editor.
 
 
@@ -86,14 +81,13 @@ creating a saved comparison.
 
 ### Public personal workspaces
 
-Apply migrations through `0015` as part of a coordinated backend deployment. This revokes sessions
-created before email-code sign-in was enforced, so users must sign in again with a verification code.
+Apply migrations through `0016` as part of a coordinated backend deployment. Migration `0015`
+revoked sessions during the earlier email-code rollout; `0016` removes the unused OTP challenge table.
 The current API readiness
 check expects the database revision for the running build. After the backend is updated, set
-`DOCUMIND_PUBLIC_SIGNUP=1` on Render to show **Create a personal account**. Configure the SMTP
-variables above before enabling sign-in codes. Keep the Supabase Data API disabled and the PDF bucket
-private. Personal sign-up uses a username, password, and an email address for verification codes.
-Existing personal accounts are prompted to add and verify an email the next time they sign in.
+`DOCUMIND_PUBLIC_SIGNUP=1` on Render to show **Create a personal account**. Keep the Supabase Data API
+disabled and the PDF bucket private. Personal sign-up uses a username, contact email, and password.
+The contact email is not used for sign-in or verified by email.
 Allow 25 PDF versions per personal workspace.
 
 | Access | Capabilities |
