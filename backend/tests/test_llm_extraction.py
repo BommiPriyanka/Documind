@@ -108,7 +108,7 @@ def test_worker_persists_assisted_result_with_mock_provider(monkeypatch):
         pytest.skip("Select a fresh migrated documind_test_* PostgreSQL database.")
     email = "ai-test@example.test"
     password = "synthetic-model-test-only"
-    create_account(email, password, "Model Tests", "analyst")
+    create_account(email, password, "Model Tests", "public")
     mocked = provider([VALID | {"page": 1}], [])
     monkeypatch.setattr(worker, "assist_headers", mocked)
     with pymupdf.open() as pdf:

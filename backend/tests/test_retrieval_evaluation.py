@@ -53,8 +53,8 @@ def test_synthetic_retrieval_and_answer_evaluation():
     if not engine.url.database.startswith("documind_test_"):
         pytest.skip("Select a fresh migrated documind_test_* PostgreSQL database.")
     live = os.getenv("DOCUMIND_EMBEDDINGS_ENABLED") == "1"
-    create_account("evaluation@example.test", PASSWORD, "Evaluation Corpus", "analyst")
-    create_account("evaluation-other@example.test", PASSWORD, "Evaluation Decoy", "analyst")
+    create_account("evaluation@example.test", PASSWORD, "Evaluation Corpus", "public")
+    create_account("evaluation-other@example.test", PASSWORD, "Evaluation Decoy", "public")
     with TestClient(app, headers=HEADERS) as reader, TestClient(app, headers=HEADERS) as outsider:
         for client, email in ((reader, "evaluation@example.test"), (outsider, "evaluation-other@example.test")):
             assert sign_in(client, {"email": email, "password": PASSWORD}).status_code == 200

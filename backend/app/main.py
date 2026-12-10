@@ -28,11 +28,15 @@ from .answers import answer
 from .database import STORAGE, Session
 from .extraction import read_extraction, save_extraction
 from .indexing import build_index, enqueue_index, index_available_pages
-from .ingestion import INLINE_LIMIT_BYTES, INLINE_LIMIT_PAGES, MAX_BYTES, MAX_PAGES, digital_pages, validate_pdf
+from .ingestion import (INLINE_LIMIT_BYTES, INLINE_LIMIT_PAGES, MAX_BYTES, MAX_PAGES, digital_pages,
+                        image_set_to_pdf, ocr_pages, validate_pdf)
 from .integrity import audit, correct, corrections_for, document_activity, effective_fields, effective_items, line_key, retry_processing
 from .matching_repository import create_comparison, existing, suggestions
+from .platform_analytics import summary as platform_summary, uploads_page as platform_uploads_page
+from .platform_analytics import users_page as platform_users_page
 from .models import (WORKFLOW_STATES, documents, indexing_jobs, jobs, matching_results, memberships, organizations,
-                     pages, review_cases, review_questions, sessions, users, versions, workflow_executions)
+                     pages, platform_admins, review_cases, review_questions, sessions, users, versions,
+                     workflow_executions)
 from .workflows import command as workflow_command
 from .workflows import progress_inline, start_workflow, workflow_detail, workflow_query
 from .retrieval import index_summary, resolve_scope, search
@@ -95,7 +99,10 @@ def actor(request: Request):
         raise HTTPException(401, "Sign in to continue.")
     with Session() as db:
         current = db.execute(
-            select(sessions.c.organization_id, sessions.c.user_id, memberships.c.role, users.c.email, organizations.c.personal)
+            select(sessions.c.organization_id, sessions.c.user_id, memberships.c.role, users.c.email,
+                   organizations.c.personal,
+                   select(platform_admins.c.user_id).where(platform_admins.c.user_id == sessions.c.user_id)
+                   .exists().label("is_platform_admin"))
             .select_from(sessions.join(memberships).join(users, users.c.id == sessions.c.user_id)
                          .join(organizations, organizations.c.id == sessions.c.organization_id))
             .where(sessions.c.token_hash == token_hash(token), sessions.c.expires_at > func.now())
@@ -106,7 +113,7 @@ def actor(request: Request):
 
 
 def contributor(current=Depends(actor)):
-    if current["role"] not in {"admin", "analyst"}:
+    if current["role"] not in {"admin", "public"}:
         raise HTTPException(403, "Your workspace role cannot perform this action.")
     return current
 
@@ -164,7 +171,7 @@ def sign_up(body: Signup, request: Request):
             ).returning(users.c.id))
             org = db.scalar(organizations.insert().values(name="Personal " + uuid4().hex, personal=True)
                             .returning(organizations.c.id))
-            db.execute(memberships.insert().values(organization_id=org, user_id=user_id, role="analyst"))
+            db.execute(memberships.insert().values(organization_id=org, user_id=user_id, role="public"))
     except IntegrityError as exc:
         raise HTTPException(409, "That username or email address is already in use.") from exc
     return {"username": username}
@@ -236,6 +243,38 @@ def me(current=Depends(actor)):
     return dict(current)
 
 
+def platform_admin(current=Depends(actor)):
+    if not current["is_platform_admin"]:
+        raise HTTPException(403, "Platform admin access is required.")
+    return current
+
+
+@app.get(PREFIX + "/platform-admin/summary", dependencies=[Depends(platform_admin)])
+def platform_admin_summary():
+    with Session() as db:
+        return platform_summary(db)
+
+
+@app.get(PREFIX + "/platform-admin/users", dependencies=[Depends(platform_admin)])
+def platform_admin_users(
+    offset: int = Query(0, ge=0, le=1_000_000),
+    limit: int = Query(50, ge=1, le=100),
+    query: str | None = Query(None, max_length=200),
+):
+    with Session() as db:
+        return platform_users_page(db, offset=offset, limit=limit, query=query)
+
+
+@app.get(PREFIX + "/platform-admin/uploads", dependencies=[Depends(platform_admin)])
+def platform_admin_uploads(
+    offset: int = Query(0, ge=0, le=1_000_000),
+    limit: int = Query(50, ge=1, le=100),
+    query: str | None = Query(None, max_length=200),
+):
+    with Session() as db:
+        return platform_uploads_page(db, offset=offset, limit=limit, query=query)
+
+
 @app.post(PREFIX + "/auth/sign-out", status_code=204)
 def sign_out(request: Request, response: Response):
     with Session.begin() as db:
@@ -286,37 +325,66 @@ def library(offset: int = Query(0, ge=0, le=1_000_000), q: str = Query("", max_l
 
 
 @app.post(PREFIX + "/documents", status_code=201)
-def upload(request: Request, file: UploadFile = File(), kind: Literal["invoice", "purchase_order"] = Form(),
+def upload(request: Request, file: list[UploadFile] = File(), kind: Literal["invoice", "purchase_order"] = Form(),
            current=Depends(contributor)):
     return store_upload(request, current, file, kind=kind)
 
 
 @app.post(PREFIX + "/documents/{document_id}/versions", status_code=201)
-def upload_revision(request: Request, document_id: PathId, file: UploadFile = File(), current=Depends(contributor)):
+def upload_revision(request: Request, document_id: PathId, file: list[UploadFile] = File(),
+                    current=Depends(contributor)):
     return store_upload(request, current, file, document_id=document_id)
 
 
-def store_upload(request, current, file, *, kind=None, document_id=None):
+def store_upload(request, current, files: list[UploadFile], *, kind=None, document_id=None):
     mode = os.getenv("DOCUMIND_PROCESSING_MODE", "worker")
     if mode not in {"worker", "inline"}:
-        raise HTTPException(503, "PDF processing is unavailable.")
+        raise HTTPException(503, "Document processing is unavailable.")
     inline = mode == "inline"
     byte_limit = INLINE_LIMIT_BYTES if inline else MAX_BYTES
-    data = file.file.read(byte_limit + 1)
+    page_limit = INLINE_LIMIT_PAGES if inline else MAX_PAGES
+    if not files:
+        raise HTTPException(422, "Choose a PDF or one or more JPEG/PNG images.")
+    if len(files) > page_limit:
+        raise HTTPException(422, f"A document may contain at most {page_limit} images.")
+    uploaded_files = []
+    total_size = 0
+    for uploaded_file in files:
+        content = uploaded_file.file.read(byte_limit - total_size + 1)
+        total_size += len(content)
+        if total_size > byte_limit:
+            raise HTTPException(413, f"Document size exceeds {byte_limit // (1024 * 1024)} MiB.")
+        original_name = (uploaded_file.filename or "").replace("\\", "/").split("/")[-1]
+        uploaded_files.append((original_name, content))
+
+    is_pdf = len(uploaded_files) == 1 and (
+        Path(uploaded_files[0][0]).suffix.lower() == ".pdf" or uploaded_files[0][1].startswith(b"%PDF-")
+    )
+    image_upload = not is_pdf
+    if is_pdf:
+        original_name, data = uploaded_files[0]
+    elif all(Path(name).suffix.lower() in {".jpg", ".jpeg", ".png"} for name, _ in uploaded_files):
+        try:
+            data = image_set_to_pdf(uploaded_files, max_pages=page_limit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        first_name = uploaded_files[0][0]
+        original_name = (Path(first_name).stem or "images") + ".pdf"
+    else:
+        raise HTTPException(422, "Upload one PDF or a set of JPEG/PNG images; do not mix file types.")
     if len(data) > byte_limit:
-        raise HTTPException(413, f"PDF size exceeds {byte_limit // (1024 * 1024)} MiB.")
+        raise HTTPException(413, f"Document size exceeds {byte_limit // (1024 * 1024)} MiB.")
     try:
-        page_count = validate_pdf(data, max_pages=INLINE_LIMIT_PAGES if inline else MAX_PAGES)
-        extracted_pages = digital_pages(data) if inline else []
+        page_count = validate_pdf(data, max_pages=page_limit)
+        extracted_pages = (ocr_pages(data) if image_upload else digital_pages(data)) if inline else []
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     org = current["organization_id"]
     digest = hashlib.sha256(data).hexdigest()
     key = uuid4().hex + ".pdf"
     wrote_file = False
-    status = "ready" if inline else "queued"
+    status = ("partial" if any(row["warning"] for row in extracted_pages) else "ready") if inline else "queued"
     revision = document_id is not None
-    original_name = (file.filename or "").replace("\\", "/").split("/")[-1]
     filename = "".join(character for character in original_name if character.isprintable()).strip()[:255] or "document.pdf"
     try:
         with Session.begin() as db:
@@ -324,7 +392,7 @@ def store_upload(request, current, file, *, kind=None, document_id=None):
                 db.execute(select(organizations.c.id).where(organizations.c.id == org).with_for_update())
                 count = db.scalar(select(func.count()).select_from(versions).where(versions.c.organization_id == org))
                 if count >= 25:
-                    raise HTTPException(409, "Personal workspaces can store up to 25 PDF versions.")
+                    raise HTTPException(409, "Personal workspaces can store up to 25 document versions.")
             if revision:
                 owner = db.scalar(select(documents.c.kind).where(
                     documents.c.id == document_id, documents.c.organization_id == org).with_for_update())
@@ -337,7 +405,7 @@ def store_upload(request, current, file, *, kind=None, document_id=None):
                     organization_id=org, uploader_id=current["user_id"], kind=kind).returning(documents.c.id))
                 number = 1
             version_id = db.scalar(versions.insert().values(
-                document_id=document_id, organization_id=org, version=number,
+                document_id=document_id, organization_id=org, uploader_id=current["user_id"], version=number,
                 filename=filename,
                 storage_key=key, sha256=digest, size_bytes=len(data), page_count=page_count,
             ).returning(versions.c.id))
@@ -361,7 +429,7 @@ def store_upload(request, current, file, *, kind=None, document_id=None):
             existing = db.execute(select(versions.c.document_id, versions.c.id, versions.c.version)
                                   .where(versions.c.organization_id == org, versions.c.sha256 == digest)).first()
         if existing is not None:
-            return JSONResponse({"detail": "This PDF has already been uploaded.", "id": existing.document_id,
+            return JSONResponse({"detail": "This document has already been uploaded.", "id": existing.document_id,
                                  "version_id": existing.id, "version": existing.version}, status_code=409)
         raise HTTPException(500, "Document could not be saved.") from exc
     except OSError as exc:
@@ -651,8 +719,8 @@ class DecisionRequest(BaseModel):
 
 @app.post(PREFIX + "/reviews/{identifier}/decision", status_code=201)
 def decide_review(request: Request, identifier: PathId, body: DecisionRequest, current=Depends(team_member)):
-    if current["role"] != "reviewer":
-        raise HTTPException(403, "Only a finance reviewer can record a decision.")
+    if current["role"] != "admin":
+        raise HTTPException(403, "Only a workspace admin can record a decision.")
     with Session.begin() as db:
         decision = record_decision(db, current, identifier, body, request.state.request_id)
         if os.getenv("DOCUMIND_PROCESSING_MODE") == "inline":
@@ -686,7 +754,7 @@ class ReviewAnswerRequest(BaseModel):
 
 @app.get(PREFIX + "/reviews/{identifier}/participants")
 def review_participants(identifier: PathId, current=Depends(team_member)):
-    if current["role"] not in ("admin", "analyst", "reviewer"):
+    if current["role"] not in ("admin", "public"):
         raise HTTPException(403, "Review collaboration access required.")
     with Session() as db:
         return participants(db, current["organization_id"], identifier)

@@ -53,7 +53,7 @@ def test_json_and_pdf_size_limits_are_checked_before_persistence():
 
     isolated()
     auth = {"email": "limits@example.test", "password": "synthetic-limits-only"}
-    create_account(auth["email"], auth["password"], "Security Limits", "analyst")
+    create_account(auth["email"], auth["password"], "Security Limits", "public")
     with TestClient(app, headers=HEADERS) as client:
         assert client.post(PREFIX + "/auth/sign-in", content=json_chunks(),
                            headers={"Content-Type": "application/json"}).status_code == 413
@@ -76,7 +76,7 @@ def test_cookie_rotation_expiry_revocation_and_https_flags(monkeypatch):
     isolated()
     monkeypatch.setenv("DOCUMIND_SECURE_COOKIE", "1")
     auth = {"email": "session@example.test", "password": "synthetic-session-only"}
-    create_account(auth["email"], auth["password"], "Security Sessions", "viewer")
+    create_account(auth["email"], auth["password"], "Security Sessions", "public")
     with TestClient(app, headers=HEADERS, base_url="https://testserver") as client:
         first = sign_in(client, auth)
         assert first.status_code == 200
@@ -105,11 +105,11 @@ def test_cookie_rotation_expiry_revocation_and_https_flags(monkeypatch):
 def test_password_sign_in_creates_session_without_email_verification():
     isolated()
     auth = {"email": "password-only@example.test", "password": "synthetic-password-only"}
-    create_account(auth["email"], auth["password"], "Password Only", "analyst")
+    create_account(auth["email"], auth["password"], "Password Only", "public")
     with TestClient(app, headers=HEADERS) as client:
         response = client.post(PREFIX + "/auth/sign-in", json=auth)
         assert response.status_code == 200
-        assert response.json() == {"email": auth["email"], "role": "analyst", "personal": False}
+        assert response.json() == {"email": auth["email"], "role": "public", "personal": False}
         assert response.headers["Set-Cookie"]
         assert client.cookies.get(COOKIE)
         assert client.get(PREFIX + "/auth/me").status_code == 200
@@ -119,7 +119,7 @@ def test_password_sign_in_creates_session_without_email_verification():
 def test_login_throttle_survives_clients_and_stores_only_bucket_hashes():
     isolated()
     auth = {"email": "throttle@example.test", "password": "synthetic-throttle-only"}
-    create_account(auth["email"], auth["password"], "Security Throttle", "analyst")
+    create_account(auth["email"], auth["password"], "Security Throttle", "public")
     with TestClient(app, headers=HEADERS) as client:
         for _ in range(LOGIN_ACCOUNT_LIMIT):
             denied = client.post(PREFIX + "/auth/sign-in", json={**auth, "password": "incorrect"})

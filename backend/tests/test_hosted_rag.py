@@ -23,7 +23,7 @@ def test_hosted_index_recovery_and_ad_hoc_pair(monkeypatch):
     with TestClient(app, headers=headers) as client, TestClient(app, headers=headers) as other:
         for target in (client, other):
             auth = {"email": f"{uuid4()}@example.test", "password": "synthetic-rag-test"}
-            create_account(auth["email"], auth["password"], auth["email"], "analyst")
+            create_account(auth["email"], auth["password"], auth["email"], "public")
             assert sign_in(target, auth).status_code == 200
         invoice = upload(client, "invoice", "Invoice INV-101\nVendor: Example Supplies\n"
                          "Purchase order PO-101\n12 keyboards at INR 500 each\nTotal: INR 6000")

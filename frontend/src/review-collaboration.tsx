@@ -11,7 +11,7 @@ export type ReviewFinding = {
   position: number; label: string; invoice_source: { page_number: number } | null;
   po_source: { page_number: number } | null;
 }
-type Participant = { id: number; email: string; role: 'reviewer' | 'analyst' }
+type Participant = { id: number; email: string; role: 'admin' | 'public' }
 type ReviewAssignment = {
   id: number; assigned_to: number | null; assigned_email: string | null; due_date: string | null;
   status: string; questions: ReviewQuestion[];
@@ -30,8 +30,8 @@ export function ReviewCollaboration({ item, canAssign, canAsk, analystEmail, fin
     queryFn: () => api<Participant[]>(path + '/participants'),
     enabled: pending && (canAssign || canAsk),
   })
-  const reviewers = participants.data?.filter(person => person.role === 'reviewer') ?? []
-  const analysts = participants.data?.filter(person => person.role === 'analyst') ?? []
+  const reviewers = participants.data?.filter(person => person.role === 'admin') ?? []
+  const analysts = participants.data?.filter(person => person.role === 'public') ?? []
   const sources = findings.flatMap(finding => (['invoice', 'po'] as const).flatMap(side => {
     const source = finding[side === 'invoice' ? 'invoice_source' : 'po_source']
     return source ? [{
@@ -70,7 +70,7 @@ export function ReviewCollaboration({ item, canAssign, canAsk, analystEmail, fin
     {participants.error && <p role="alert" className="error">{message(participants.error)}</p>}
     {pending && canAssign && participants.data && <form key={item.assigned_to + ':' + item.due_date}
       className="integrity-form" onSubmit={assign}>
-      <label>Finance reviewer<select name="reviewer" defaultValue={item.assigned_to ?? ''}>
+      <label>Workspace admin<select name="reviewer" defaultValue={item.assigned_to ?? ''}>
         <option value="">Unassigned</option>
         {item.assigned_to !== null && !reviewers.some(person => person.id === item.assigned_to) &&
           <option value={item.assigned_to} disabled>{item.assigned_email} (role changed)</option>}
@@ -83,8 +83,8 @@ export function ReviewCollaboration({ item, canAssign, canAsk, analystEmail, fin
     {item.questions.length === 0 && <p>No questions have been asked.</p>}
     {pending && canAsk && participants.data && (analysts.length && sources.length ? <form
       className="integrity-form" onSubmit={event => void ask(event)}>
-      <label>Ask an analyst<select name="analyst" required defaultValue="">
-        <option value="" disabled>Choose an analyst</option>
+      <label>Ask a public user<select name="analyst" required defaultValue="">
+        <option value="" disabled>Choose a public user</option>
         {analysts.map(person => <option key={person.id} value={person.id}>{person.email}</option>)}
       </select></label>
       <label>Finding citation<select name="citation" required defaultValue="">
@@ -93,7 +93,7 @@ export function ReviewCollaboration({ item, canAssign, canAsk, analystEmail, fin
       </select></label>
       <label>Question<textarea name="question" rows={3} maxLength={2000} required /></label>
       <button disabled={busy}>Send question</button>
-    </form> : <p>Sending a question requires a workspace analyst and a finding with page evidence.</p>)}
+    </form> : <p>Sending a question requires a public user and a finding with page evidence.</p>)}
     {!!item.questions.length && <ul className="decision-history">
       {item.questions.map(entry => <li key={entry.id}>
         <strong>{findings.find(finding => finding.position === entry.finding_position)?.label ?? 'Finding'}</strong>
@@ -101,7 +101,7 @@ export function ReviewCollaboration({ item, canAssign, canAsk, analystEmail, fin
         <small>{entry.reviewer_email} → {entry.analyst_email} · {new Date(entry.created_at).toLocaleString()}</small>
         <EvidenceList citations={[entry.citation]} />
         {entry.answer !== null ? <>
-          <strong>Analyst response</strong><p>{entry.answer}</p>
+          <strong>Public user response</strong><p>{entry.answer}</p>
           <small>{entry.analyst_email} · {entry.answered_at && new Date(entry.answered_at).toLocaleString()}</small>
         </> : analystEmail === entry.analyst_email ? <form className="integrity-form" onSubmit={event => {
           event.preventDefault()
@@ -110,7 +110,7 @@ export function ReviewCollaboration({ item, canAssign, canAsk, analystEmail, fin
         }}>
           <label>Response<textarea name="answer" rows={3} maxLength={2000} required /></label>
           <button disabled={busy}>Save response</button>
-        </form> : <p>Awaiting analyst response.</p>}
+        </form> : <p>Awaiting public user response.</p>}
       </li>)}
     </ul>}
   </>

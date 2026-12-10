@@ -24,9 +24,44 @@ async function upload(page, filename, kind) {
   await page.goto(base + '/upload')
   await page.getByLabel('Document type').selectOption(kind)
   await page.locator('input[type=file]').setInputFiles(fixture(filename))
-  await page.getByRole('button', { name: 'Upload and read PDF' }).click()
+  await page.getByRole('button', { name: 'Upload and read document' }).click()
   await page.getByRole('heading', { name: filename, exact: true }).waitFor()
   await page.getByRole('status').and(page.getByText('Ready', { exact: true })).waitFor()
+}
+
+async function uploadImages(page) {
+  await page.goto(base + '/upload')
+  await page.getByLabel('Document type').selectOption('invoice')
+  const files = []
+  for (const [filename, number, mimeType] of [
+    ['INV-IMAGE-1001.png', 'INV-IMAGE-1001', 'image/png'],
+    ['INV-IMAGE-1002.jpg', 'INV-IMAGE-1002', 'image/jpeg'],
+  ]) {
+    const dataUrl = await page.evaluate(({ number, mimeType }) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 1700
+      canvas.height = 2200
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#fff'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      context.fillStyle = '#111'
+      context.font = '56px Arial'
+      context.fillText('INVOICE', 120, 180)
+      context.fillText('Invoice Number: ' + number, 120, 300)
+      context.fillText('Total: INR 12000', 120, 420)
+      return canvas.toDataURL(mimeType)
+    }, { number, mimeType })
+    files.push({ name: filename, mimeType, buffer: Buffer.from(dataUrl.split(',')[1], 'base64') })
+  }
+  await page.locator('input[type=file]').setInputFiles(files)
+  await page.getByRole('button', { name: 'Upload and read document' }).click()
+  await page.getByRole('heading', { name: 'INV-IMAGE-1001.pdf', exact: true }).waitFor()
+  await page.getByText('Version 1 · 2 pages', { exact: true }).waitFor()
+  await page.getByRole('status').and(page.getByText('Ready', { exact: true })).waitFor()
+  await page.getByRole('button', { name: 'Page text', exact: true }).click()
+  await page.getByText('INV-IMAGE-1001', { exact: false }).waitFor()
+  await page.getByLabel('Page').selectOption('2')
+  await page.getByText('INV-IMAGE-1002', { exact: false }).waitFor()
 }
 
 test('invoice upload, cited Q&A, workflow, and authorized finance decision', { timeout: 90_000 }, async () => {
@@ -37,9 +72,11 @@ test('invoice upload, cited Q&A, workflow, and authorized finance decision', { t
   try {
     const analyst = await browser.newPage()
     analyst.setDefaultTimeout(15_000)
-    await signIn(analyst, accounts.analyst, '/')
+    await signIn(analyst, accounts.public, '/')
     await analyst.getByRole('heading', { name: 'Overview' }).waitFor()
+    assert.equal(await analyst.getByRole('link', { name: 'Platform dashboard' }).count(), 0)
     assert.match(await analyst.getByRole('link', { name: /^Documents/ }).innerText(), /0$/)
+    await uploadImages(analyst)
     await upload(analyst, 'PO-9001-scanned.pdf', 'purchase_order')
     await upload(analyst, 'INV-1001-digital.pdf', 'invoice')
     const invoiceUrl = analyst.url()
@@ -66,7 +103,12 @@ test('invoice upload, cited Q&A, workflow, and authorized finance decision', { t
 
     const reviewer = await browser.newPage()
     reviewer.setDefaultTimeout(15_000)
-    await signIn(reviewer, accounts.reviewer, '/reviews')
+    await signIn(reviewer, accounts.admin, '/reviews')
+    await reviewer.goto(base + '/platform-admin')
+    await reviewer.getByRole('heading', { name: 'Platform administration' }).waitFor()
+    await reviewer.getByRole('heading', { name: 'Registered users' }).waitFor()
+    await reviewer.getByText('Metadata only: document contents and PDFs are not shown here.').waitFor()
+    await reviewer.goto(base + '/reviews')
     await reviewer.getByRole('link', { name: 'INV-1001-digital.pdf', exact: true }).click()
     const caseUrl = reviewer.url()
     await reviewer.goto(base + '/reviews')
@@ -86,14 +128,14 @@ test('invoice upload, cited Q&A, workflow, and authorized finance decision', { t
 
     await analyst.goto(caseUrl)
     await analyst.getByRole('heading', { name: 'Cumulative PO billing' }).waitFor()
-    await analyst.getByLabel('Finance reviewer').selectOption({ label: accounts.reviewer.email })
+    await analyst.getByLabel('Workspace admin').selectOption({ label: accounts.admin.email })
     await analyst.getByLabel('Due date').fill('2025-01-02')
     await analyst.getByRole('button', { name: 'Save assignment' }).click()
-    await analyst.getByText(accounts.reviewer.email + ' · Due 2025-01-02', { exact: true }).waitFor()
+    await analyst.getByText(accounts.admin.email + ' · Due 2025-01-02', { exact: true }).waitFor()
     await reviewer.goto(base + '/reviews')
     await reviewer.getByLabel('Assignment').selectOption('mine')
     await reviewer.getByRole('link', { name: 'INV-1001-digital.pdf', exact: true }).click()
-    await reviewer.getByLabel('Ask an analyst').selectOption({ label: accounts.analyst.email })
+    await reviewer.getByLabel('Ask a public user').selectOption({ label: accounts.public.email })
     const sources = reviewer.getByLabel('Finding citation')
     const quantity = await sources.locator('option').filter({ hasText: /quantity.*Invoice page/i }).first().getAttribute('value')
     await sources.selectOption(quantity)
@@ -119,13 +161,13 @@ test('invoice upload, cited Q&A, workflow, and authorized finance decision', { t
     await analyst.reload()
     await analyst.getByRole('heading', { name: 'Finance decision' }).waitFor()
     assert.equal(analyst.url(), workflowUrl)
-    assert.match(await analyst.locator('.workflow-timeline').innerText(), /authorized finance reviewer/)
+    assert.match(await analyst.locator('.workflow-timeline').innerText(), /workspace admin recorded a finance decision/)
 
     const downloaded = reviewer.waitForEvent('download')
     await reviewer.getByRole('link', { name: 'Export CSV' }).click()
     const file = await downloaded
     assert.match(file.suggestedFilename(), /^documind-comparison-\d+\.csv$/)
-    assert.match(await readFile(await file.path(), 'utf8'), /correction_requested.*reviewer@browser.example.test/)
+    assert.match(await readFile(await file.path(), 'utf8'), /correction_requested.*admin@browser.example.test/)
 
     await analyst.goto(base + '/documents?q=INV-1001&kind=invoice')
     await analyst.getByRole('link', { name: 'INV-1001-digital.pdf', exact: true }).click()
@@ -192,8 +234,8 @@ test('personal signup and document comparison stay usable on mobile', {
     await page.getByText('Extraction refreshed.', { exact: true }).waitFor()
     const item = page.locator('.extracted-items > li').first()
     await item.getByRole('button', { name: /Page/ }).waitFor()
-    const preview = page.getByRole('dialog', { name: 'Original PDF' })
-    const pdfFrame = page.locator('iframe[title^="Original PDF"]')
+    const preview = page.getByRole('dialog', { name: 'Document PDF' })
+    const pdfFrame = page.locator('iframe[title^="Document PDF"]')
     assert.equal(await pdfFrame.count(), 0)
     await page.getByRole('button', { name: 'View PDF', exact: true }).click()
     await preview.waitFor()
@@ -202,7 +244,7 @@ test('personal signup and document comparison stay usable on mobile', {
     const citation = item.getByRole('button', { name: /Page/ })
     const citedPage = (await citation.innerText()).replace('Page ', '')
     await citation.click()
-    await preview.getByTitle('Original PDF, page ' + citedPage).waitFor()
+    await preview.getByTitle('Document PDF, page ' + citedPage).waitFor()
     await page.keyboard.press('Escape')
     await pdfFrame.waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)

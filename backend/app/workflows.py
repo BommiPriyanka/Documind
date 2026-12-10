@@ -243,7 +243,7 @@ def prepare_review(db, run):
         case_id = db.scalar(select(review_cases.c.id).where(
             review_cases.c.organization_id == org, review_cases.c.comparison_id == identifier,
         ))
-    advance(db, run, "AWAITING_REVIEW", "Evidence is ready for an authorized finance reviewer.",
+    advance(db, run, "AWAITING_REVIEW", "Evidence is ready for a workspace admin's review.",
             review_case_id=case_id, advisory=advisory)
 
 
@@ -275,7 +275,7 @@ def process_step(db, run):
     elif run["state"] == "INVESTIGATING":
         prepare_review(db, run)
     else:
-        advance(db, run, "COMPLETED", "An authorized finance reviewer recorded a decision.")
+        advance(db, run, "COMPLETED", "A workspace admin recorded a finance decision.")
 
 
 def progress_inline(db, org, identifier):

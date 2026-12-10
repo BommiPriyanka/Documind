@@ -2,6 +2,8 @@
 
 Verified on 6 December 2026 in Codex Cloud. The application used PostgreSQL 17 with pgvector and a separate Python worker. The browser and backend suites ran against dedicated test databases and storage directories with synthetic fixtures.
 
+This is a historical report from before migration `0017`; its role names and results describe the earlier four-role model.
+
 ## Checks and results
 
 | Check | Result |
@@ -77,7 +79,7 @@ npm --prefix frontend run build
 
 ## Reproduce the browser check
 
-Use a fresh migrated database and private directory from the backend instructions. From `backend/`, provision synthetic analyst and reviewer accounts in the same organization. This command generates a private test credential file without printing passwords:
+Use a fresh migrated database and private directory from the backend instructions. From `backend/`, provision a synthetic public user and workspace admin in the same organization. This command generates a private test credential file without printing passwords:
 
 ```sh
 export DOCUMIND_BROWSER_ACCOUNTS="$(mktemp)"
@@ -87,13 +89,15 @@ import os
 import secrets
 
 from app.accounts import create_account
+from app.platform_admins import grant
 
 accounts = {}
-for role in ("analyst", "reviewer"):
+for role in ("public", "admin"):
     email = f"{role}@browser.example.test"
     password = secrets.token_urlsafe()
     create_account(email, password, "Browser Smoke", role)
     accounts[role] = {"email": email, "password": password}
+grant(accounts["admin"]["email"])
 with open(os.environ["DOCUMIND_BROWSER_ACCOUNTS"], "w", encoding="utf-8") as stream:
     json.dump(accounts, stream)
 PY

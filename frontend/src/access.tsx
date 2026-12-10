@@ -4,14 +4,18 @@ import { Link } from 'react-router-dom'
 import { api, message } from './api'
 
 export const roles = {
-  admin: 'Workspace admin', analyst: 'Analyst', reviewer: 'Finance reviewer', viewer: 'Viewer',
+  admin: 'Workspace admin', public: 'Public user',
 }
 type Role = keyof typeof roles
 type Member = { id: number; email: string; role: Role }
 type Invitation = { id: number; email: string; role: Role; expires_at: string }
 type InvitationLink = Pick<Invitation, 'id' | 'expires_at'> & { token: string }
-type Event = { id: number; actor_email: string; subject_email: string; action: string; role: Role;
-  previous_role: Role | null; created_at: string }
+type Event = { id: number; actor_email: string; subject_email: string; action: string; role: string;
+  previous_role: string | null; created_at: string }
+const historicalRoles: Record<string, string> = {
+  analyst: 'Analyst (legacy)', reviewer: 'Finance reviewer (legacy)', viewer: 'Viewer (legacy)',
+}
+const roleName = (role: string) => roles[role as Role] ?? historicalRoles[role] ?? role
 
 const actions: Record<string, string> = {
   member_invited: 'Invited', member_joined: 'Joined', invitation_revoked: 'Invitation revoked',
@@ -134,7 +138,7 @@ export function WorkspaceAccess() {
         <h2>Invite a member</h2>
         <form className="integrity-form" onSubmit={create}>
           <label>Email<input name="email" type="email" required maxLength={254} /></label>
-          <label>Invitation role<select name="role" aria-label="Invitation role" defaultValue="analyst">
+          <label>Invitation role<select name="role" aria-label="Invitation role" defaultValue="public">
             <RoleOptions />
           </select></label>
           <button disabled={busy}>{busy ? 'Creating…' : 'Create invitation'}</button>
@@ -183,7 +187,7 @@ export function WorkspaceAccess() {
         {!!activity.data?.items.length && <ul className="access-events">
           {activity.data.items.map(item => <li key={item.id}>
             <strong>{actions[item.action] ?? item.action} · {item.subject_email}</strong>
-            <span>{item.previous_role ? roles[item.previous_role] + ' → ' : ''}{roles[item.role]}</span>
+            <span>{item.previous_role ? roleName(item.previous_role) + ' → ' : ''}{roleName(item.role)}</span>
             <small>{item.actor_email} · {new Date(item.created_at).toLocaleString()}</small>
           </li>)}
         </ul>}

@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+from pathlib import Path
 
 import pymupdf
 
@@ -28,6 +29,30 @@ def validate_pdf(data: bytes, *, max_pages=MAX_PAGES) -> int:
             return len(pdf)
     except (pymupdf.FileDataError, RuntimeError) as exc:
         raise ValueError("The PDF could not be read.") from exc
+
+
+def image_set_to_pdf(images: list[tuple[str, bytes]], *, max_pages=MAX_PAGES) -> bytes:
+    if not 1 <= len(images) <= max_pages:
+        raise ValueError(f"A document must contain 1 to {max_pages} pages.")
+
+    with pymupdf.open() as combined:
+        for filename, data in images:
+            extension = Path(filename).suffix.lower()
+            filetype = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png"}.get(extension)
+            if filetype is None:
+                raise ValueError("Choose JPEG or PNG images.")
+            if not data:
+                raise ValueError("An image file is empty.")
+            try:
+                with pymupdf.open(stream=data, filetype=filetype) as image:
+                    if len(image) != 1:
+                        raise ValueError("Each image must contain exactly one page.")
+                    image_pdf = image.convert_to_pdf()
+                with pymupdf.open(stream=image_pdf, filetype="pdf") as page:
+                    combined.insert_pdf(page)
+            except (pymupdf.FileDataError, RuntimeError) as exc:
+                raise ValueError("A JPEG or PNG image could not be read.") from exc
+        return combined.tobytes(garbage=4, deflate=True)
 
 
 def layout_text(page):
@@ -104,3 +129,16 @@ def extract_page(page):
     if not scanned:
         return text, "ocr", "OCR found no readable text."
     return scanned, "ocr", None
+
+
+def ocr_pages(data):
+    rows = []
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as pdf:
+            for page in pdf:
+                text, method, warning = extract_page(page)
+                rows.append(dict(page_number=page.number + 1, text=text.replace("\x00", ""),
+                                 method=method, warning=warning))
+    except (pymupdf.FileDataError, RuntimeError) as exc:
+        raise ValueError("The PDF could not be read.") from exc
+    return rows

@@ -14,7 +14,7 @@ def test_three_invoices_preserve_cumulative_po_snapshots():
     if not engine.url.database.startswith("documind_test_"):
         pytest.skip("Select a fresh migrated documind_test_* PostgreSQL database.")
     auth = {"email": "po-tracking@example.test", "password": "synthetic-billing-only"}
-    create_account(auth["email"], auth["password"], "Cumulative Billing Tests", "analyst")
+    create_account(auth["email"], auth["password"], "Cumulative Billing Tests", "public")
     with TestClient(app, headers={"X-DocuMind-Request": "1"}) as client:
         assert sign_in(client, auth).status_code == 200
         po = upload(client, "purchase_order", "Purchase order PO-TRACK-1\nVendor: Example Supplies\n"

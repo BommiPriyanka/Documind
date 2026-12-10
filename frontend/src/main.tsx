@@ -16,11 +16,12 @@ import { DocumentHistory, CorrectionControls, type Correction } from './integrit
 import { Assistant } from './assistant'
 import { Overview, ReviewQueue } from './reviews'
 import { NewWorkflow, WorkflowDetail, WorkflowList } from './workflows'
+import { PlatformDashboard } from './platform-admin'
 import '@fontsource-variable/geist'
 import './style.css'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-type Account = { email: string; personal?: boolean; role: keyof typeof roles }
+type Account = { email: string; personal?: boolean; role: keyof typeof roles; is_platform_admin?: boolean }
 type AuthOptions = { public_signup: boolean; upload_limit_mib: number; upload_page_limit: number; digital_only: boolean }
 const authOptions = { queryKey: ['auth-options'], queryFn: () => api<AuthOptions>('/auth/options') }
 
@@ -31,7 +32,7 @@ type Doc = {
 }
 type Catalog = { items: Doc[]; has_more: boolean }
 
-const canWrite = (account: Account) => ['admin', 'analyst'].includes(account.role)
+const canWrite = (account: Account) => ['admin', 'public'].includes(account.role)
 const normalizePageText = (text: string) => text
   .split(/\r\n|\n|\r/)
   .map(line => line.replace(/[ \t]+/g, ' ').trim())
@@ -39,12 +40,13 @@ const normalizePageText = (text: string) => text
 const navigation = [
   { path: '/', label: 'Overview', icon: LayoutDashboard },
   { path: '/documents', label: 'Document library', icon: FileStack },
-  { path: '/upload', label: 'Upload PDF', icon: CloudUpload, write: true },
+  { path: '/upload', label: 'Upload document', icon: CloudUpload, write: true },
   { path: '/matching', label: 'Matching', icon: GitCompareArrows },
   { path: '/reviews', label: 'Review queue', icon: ClipboardCheck, team: true },
   { path: '/workflows', label: 'Workflows', icon: Workflow, team: true },
   { path: '/assistant', label: 'Assistant', icon: Sparkles },
   { path: '/admin', label: 'Users & roles', icon: ShieldCheck, admin: true },
+  { path: '/platform-admin', label: 'Platform dashboard', icon: LayoutDashboard, platformAdmin: true },
 ]
 
 function Brand() {
@@ -178,7 +180,8 @@ function Workspace({ account, children }: { account: Account; children: ReactNod
         </button>
       </div>
       <nav aria-label="Workspace" id="workspace-navigation">
-        {navigation.filter(item => (!account.personal || (!item.team && item.path !== '/')) && (!item.write || canWrite(account)) && (!item.admin || account.role === 'admin')).map(({ path, label, icon: Icon }) =>
+        {navigation.filter(item => (!account.personal || (!item.team && item.path !== '/')) && (!item.write || canWrite(account)) &&
+          (!item.admin || account.role === 'admin') && (!item.platformAdmin || account.is_platform_admin)).map(({ path, label, icon: Icon }) =>
           <NavLink key={path} to={path} end={path === '/'} onClick={() => setMenuOpen(false)}>
             <Icon size={17} strokeWidth={1.9} aria-hidden="true" />{label}
           </NavLink>)}
@@ -222,7 +225,7 @@ function Library({ account }: { account: Account }) {
   })
   return <>
     <header><div><h1>Document library</h1><p>Invoices and purchase orders</p></div>
-      {canWrite(account) && <DetailLink className="button" to="/upload"><CloudUpload size={17} aria-hidden="true" />Upload PDF</DetailLink>}</header>
+      {canWrite(account) && <DetailLink className="button" to="/upload"><CloudUpload size={17} aria-hidden="true" />Upload document</DetailLink>}</header>
     <div className="panel library-controls">
       <label>Search files<span className="search-control"><Search size={17} aria-hidden="true" />
         <input value={q} maxLength={160} placeholder="Search by filename" onChange={event => filter('q', event.target.value)} />
@@ -265,11 +268,14 @@ function Upload() {
   const cache = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const [selected, setSelected] = useState<File | null>(null)
+  const [selected, setSelected] = useState<File[]>([])
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    if (selected) form.set('file', selected)
+    if (selected.length) {
+      form.delete('file')
+      selected.forEach(file => form.append('file', file))
+    }
     setBusy(true)
     setError(null)
     try {
@@ -282,26 +288,28 @@ function Upload() {
   }
   return <>
     <BackButton fallback="/documents" />
-    <header><div><h1>Upload PDF</h1>{options && <p>
+    <header><div><h1>Upload document</h1>{options && <p>
       Up to {options.upload_limit_mib} MiB and {options.upload_page_limit} pages per document.
       {options.digital_only && ' PDFs must contain selectable text.'}
+      {' Select multiple JPEG/PNG images together to create one document; image text is read with OCR.'}
     </p>}</div></header>
     <form className="panel upload" onSubmit={submit}>
       <label>Document type<select name="kind"><option value="invoice">Invoice</option>
         <option value="purchase_order">Purchase order</option></select></label>
       <label className="drop" onDragOver={event => event.preventDefault()} onDrop={event => {
         event.preventDefault()
-        setSelected(event.dataTransfer.files[0] ?? null)
+        setSelected(Array.from(event.dataTransfer.files))
       }}>
         <span className="upload-symbol"><UploadCloud size={25} aria-hidden="true" /></span>
-        <strong>{selected ? selected.name : 'Drop your PDF here'}</strong>
-        <span className="drop-action">{selected ? 'Choose a different file' : 'Browse files'}</span>
-        <input className="visually-hidden" aria-label="Choose PDF" name="file" type="file" accept=".pdf,application/pdf"
-          required={!selected} onChange={event => setSelected(event.target.files?.[0] ?? null)} />
+        <strong>{selected.length === 1 ? selected[0].name : selected.length ? `${selected.length} files selected` : 'Drop a PDF or images here'}</strong>
+        <span className="drop-action">{selected.length ? 'Choose different files' : 'Browse files'}</span>
+        <input className="visually-hidden" aria-label="Choose PDF or images" name="file" type="file"
+          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required={!selected.length}
+          onChange={event => setSelected(Array.from(event.target.files ?? []))} />
       </label>
       <ErrorMessage error={error} />
       {error instanceof RequestError && error.documentId && <Link to={'/documents/' + error.documentId + (error.versionId ? '?version=' + error.versionId : '')}>Open existing document</Link>}
-      <button disabled={busy}>{busy ? 'Uploading…' : 'Upload and read PDF'}</button>
+      <button disabled={busy}>{busy ? 'Uploading…' : 'Upload and read document'}</button>
     </form>
   </>
 }
@@ -420,13 +428,13 @@ function Detail({ account }: { account: Account }) {
     <dialog key={pdf} ref={pdfDialog} className="panel pdf-dialog" aria-labelledby="pdf-dialog-title"
       onClose={() => setPdfPreview(null)}>
       <div className="section-title">
-        <h2 id="pdf-dialog-title">Original PDF</h2>
+        <h2 id="pdf-dialog-title">Document PDF</h2>
         <div className="pdf-dialog-actions">
           {pdfPreview?.url === pdf && <a href={pdf + '#page=' + pdfPreview.page} target="_blank" rel="noreferrer">Open in new tab</a>}
           <button type="button" className="source-link" onClick={() => pdfDialog.current?.close()}>Close</button>
         </div>
       </div>
-      {pdfPreview?.url === pdf && <iframe title={'Original PDF, page ' + pdfPreview.page}
+      {pdfPreview?.url === pdf && <iframe title={'Document PDF, page ' + pdfPreview.page}
         src={pdf + '#page=' + pdfPreview.page} />}
     </dialog>
     <section className="panel document-information">
@@ -513,6 +521,7 @@ function App() {
     <Route path="/" element={account.personal ? <Navigate to="/documents" replace /> : <Overview canUpload={canWrite(account)} />} />
     <Route path="/documents" element={<Library account={account} />} />
     <Route path="/admin" element={account.role === 'admin' ? <WorkspaceAccess /> : <Navigate to="/" replace />} />
+    <Route path="/platform-admin" element={account.is_platform_admin ? <PlatformDashboard /> : <Navigate to="/" replace />} />
     <Route path="/reviews" element={account.personal ? <Navigate to="/matching" replace /> : <ReviewQueue />} />
     <Route path="/assistant" element={<Assistant canReindex={canWrite(account) && !account.personal} personal={account.personal} />} />
     <Route path="/workflows" element={account.personal ? <Navigate to="/matching" replace /> : <WorkflowList canStart={canWrite(account)} />} />
@@ -522,7 +531,7 @@ function App() {
     <Route path="/documents/:id" element={<Detail account={account} />} />
     <Route path="/matching" element={<ComparisonHistory canWrite={canWrite(account)} />} />
     <Route path="/matching/new/:invoiceId" element={canWrite(account) ? <NewComparison /> : <Navigate to="/matching" replace />} />
-    <Route path="/matching/:id" element={<ComparisonDetail showTeamTools={!account.personal} analystEmail={account.role === 'analyst' ? account.email : undefined} canRequest={canWrite(account)} canDecide={account.role === 'reviewer'} />} />
+    <Route path="/matching/:id" element={<ComparisonDetail showTeamTools={!account.personal} analystEmail={account.role === 'public' ? account.email : undefined} canRequest={canWrite(account)} canDecide={account.role === 'admin'} />} />
     <Route path="*" element={<Navigate to="/" replace />} />
   </Routes></Workspace>
 }

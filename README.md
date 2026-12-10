@@ -17,7 +17,7 @@ python3 -m venv .venv
 npm --prefix frontend ci
 cd backend
 ../.venv/bin/alembic upgrade head
-../.venv/bin/python -m app.accounts analyst@example.test "Local Finance" --role analyst
+../.venv/bin/python -m app.accounts admin@example.test "Local Finance" --role admin
 ```
 
 The account command prompts for a password. Start each process in a separate terminal:
@@ -30,7 +30,7 @@ The account command prompts for a password. Start each process in a separate ter
 
 Open `http://127.0.0.1:5173/` and sign in with the account you created. Check the API with `curl -fsS http://127.0.0.1:8004/api/v1/ready`.
 Sign-in uses the account username or email and password only. DocuMind does not send email or require a verification code.
-
+where 
 ### Try the first demo
 
 1. Upload `fixtures/INV-1001-digital.pdf` as an invoice. In **Extracted fields**, check the **Printed total** of ₹12,000. Click **Page 2** beside that field to open the original page and highlight the matching line in **Page text**.
@@ -40,7 +40,7 @@ Sign-in uses the account username or email and password only. DocuMind does not 
 
 The database is retained in the Compose volume, and PDF files are retained in the ignored `private/` directory. Keep both for persistence. Uploads are limited to 20 MiB and 50 pages. An exact file duplicate in the same workspace links to the existing record. The worker claims queued work with a PostgreSQL row lock and saves page results and status together. Interrupted transactions roll back and the next worker can reclaim the job. Page warnings support a bounded retry that preserves successfully read pages. Job status is visible at upload and completion. Page results become visible when the job commits.
 
-The local role codes are `admin`, `analyst`, `reviewer`, and `viewer`. All can read their organization's documents. Admins and analysts can upload or retry. Accounts are provisioned through the local CLI and use their first membership. The database stores an Argon2 password hash and an expiring session token hash. Sessions last up to eight hours. Sign-in is password-only; protect accounts with strong, unique passwords. Migration `0015` records the earlier OTP rollout, and migration `0016` removes its unused challenge table. Local HTTP uses an HttpOnly SameSite cookie. Set `DOCUMIND_SECURE_COOKIE=1` when serving over HTTPS.
+The workspace role codes are `admin` and `public`. Both can read, upload, retry, correct, compare, and use the assistant. Only workspace admins can manage members or record finance decisions. Accounts are provisioned through the local CLI and use their first membership. The database stores an Argon2 password hash and an expiring session token hash. Sessions last up to eight hours. Sign-in is password-only; protect accounts with strong, unique passwords. Migration `0015` records the earlier OTP rollout, `0016` removes its unused challenge table, and `0017` adds platform administration and consolidates legacy roles. Local HTTP uses an HttpOnly SameSite cookie. Set `DOCUMIND_SECURE_COOKIE=1` when serving over HTTPS.
 
 ## Compare an invoice with a purchase order
 
@@ -51,7 +51,7 @@ The local role codes are `admin`, `analyst`, `reviewer`, and `viewer`. All can r
 
 Monetary comparisons use the larger of the absolute allowance or the percentage of the PO value. Quantity comparisons are exact. Different or unknown currencies prevent monetary comparison. Lower billed quantities and missing PO lines are flagged for possible partial billing. Cumulative quantities use earlier saved comparisons with the same PO version, matching vendor and currency, and distinct invoice numbers. These quantities represent comparison history. Potential duplicate invoices and ambiguous item matches are flagged for review.
 
-Each result stores the two document versions, extracted values and evidence as they were when compared, and the applied tolerances. Analysts and admins can create comparisons. All workspace roles can read their workspace's saved results.
+Each result stores the two document versions, extracted values and evidence as they were when compared, and the applied tolerances. Public users and admins can create comparisons. All workspace members can read their workspace's saved results.
 
 ## Revisions, corrections, and activity
 
@@ -65,9 +65,9 @@ The activity list displays the latest 50 events for that document, including PDF
 
 The **Overview** shows document, processing, discrepancy, and pending-review counts from PostgreSQL. Use the **Document library** controls to search by filename, filter invoices or purchase orders, and sort the results.
 
-A saved comparison with discrepancies or insufficient information enters **Review queue** automatically. Analysts and admins can also use **Send for review** on a saved comparison. Open a case to see the saved values, differences, and page evidence.
+A saved comparison with discrepancies or insufficient information enters **Review queue** automatically. Public users and admins can also use **Send for review** on a saved comparison. Open a case to see the saved values, differences, and page evidence.
 
-Provision a separate account in the same local workspace to test the reviewer role. For example, from `backend/` run `../.venv/bin/python -m app.accounts finance@example.test "Local Finance" --role reviewer` and choose a password at the prompt. As that user, select **Accept comparison**, **Reject comparison**, or **Request correction** and record a reason. Your decision, identity, timestamp, and linked comparison remain under **Decided**. After a correction request, update the relevant version and save a new comparison for review. Decisions apply to the saved comparison and do not trigger payments.
+Only a workspace admin can test finance decisions: open a pending case, select **Accept comparison**, **Reject comparison**, or **Request correction**, and record a reason. The decision, identity, timestamp, and linked comparison remain under **Decided**. After a correction request, a public user can update the relevant version and save a new comparison for review. Decisions apply to the saved comparison and do not trigger payments.
 
 ## Optional local Ollama assistance
 
@@ -93,7 +93,7 @@ The worker indexes committed page text into overlapping chunks and PostgreSQL fu
 docker compose exec -T -e OLLAMA_HOST=127.0.0.1:11434 ollama ollama pull all-minilm:l6-v2
 ```
 
-Set `DOCUMIND_EMBEDDINGS_ENABLED=1` in the root `.env` and restart the API and worker. If a document was already indexed as keyword-only, open its Assistant scope and choose **Refresh index** as an analyst or admin. Keyword search works during a local model outage. Semantic indexing uses a bounded set of chunks per version and leaves the remaining passages available to keyword search.
+Set `DOCUMIND_EMBEDDINGS_ENABLED=1` in the root `.env` and restart the API and worker. If a document was already indexed as keyword-only, open its Assistant scope and choose **Refresh index** as a public user or admin. Keyword search works during a local model outage. Semantic indexing uses a bounded set of chunks per version and leaves the remaining passages available to keyword search.
 
 Try the demo questions with the saved `INV-1001` and `PO-9001` comparison:
 
@@ -105,9 +105,9 @@ Try the demo questions with the saved `INV-1001` and `PO-9001` comparison:
 
 Open an invoice and select **Start workflow**, or use **Workflows → Start workflow**. Pick a PO version manually or let DocuMind select a unique, compatible match using the invoice's PO reference. Each run stays tied to its selected invoice and PO versions. The workflow checks extraction, saves or reuses the comparison, and prepares a cited advisory summary.
 
-The worker claims one persisted step at a time. The application shows the timeline and pauses at **Awaiting finance review** until a finance reviewer records a decision in the linked review case. For an identical saved comparison, the workflow reuses its case and any existing human decision. **Completed** means a decision was recorded and can include a rejection or correction request.
+The worker claims one persisted step at a time. The application shows the timeline and pauses at **Awaiting finance review** until a workspace admin records a decision in the linked review case. For an identical saved comparison, the workflow reuses its case and any existing human decision. **Completed** means a decision was recorded and can include a rejection or correction request.
 
-Analysts and admins can cancel an active run before it reaches finance review. A failed run can be retried up to three times. For example, upload a missing PO before retrying an automatic match. An interrupted transaction rolls back so another worker can reclaim that step. The same start or command request ID cannot create duplicate operations within a workspace.
+Public users and admins can cancel an active run before it reaches finance review. A failed run can be retried up to three times. For example, upload a missing PO before retrying an automatic match. An interrupted transaction rolls back so another worker can reclaim that step. The same start or command request ID cannot create duplicate operations within a workspace.
 
 ## Sign-in and workspace roles
 
@@ -115,14 +115,14 @@ Accounts use the same DocuMind sign-in page. Sign-in requires the account userna
 
 | Role | Permissions within the assigned workspace |
 | --- | --- |
-| Viewer | Read documents, compare results, review history, and use cited Q&A |
-| Analyst | Viewer access plus upload, correction, matching, and workflow operations |
-| Finance reviewer | Viewer access plus recording finance decisions |
-| Workspace admin | Analyst access plus member invitations and role management |
+| Public user | Upload, retry, correct, compare, use cited Q&A, and participate in review workflows |
+| Workspace admin | Public user access plus member invitations, role management, and finance decisions |
 
 The first local workspace admin is provisioned through the account CLI. From `backend/`, run `../.venv/bin/python -m app.accounts admin@example.test "Local Finance" --role admin` and choose a password when prompted. Use the exact organization name if it differs. The email must be a new account.
 
-After sign-in, an admin opens **Users & roles**, chooses a role, and creates a one-time activation link. Share the link privately with the invitee, who chooses their own password. The link expires after 24 hours. Admins can revoke an unused invitation or issue a replacement. An invitation creates a new account. Existing members keep their accounts when their roles change, and active sessions in that workspace are revoked. The last workspace admin cannot be demoted.
+After sign-in, an admin opens **Users & roles**, chooses `public` or `admin`, and creates a one-time activation link. Share the link privately with the invitee, who chooses their own password. The link expires after 24 hours. Admins can revoke an unused invitation or issue a replacement. An invitation creates a new account. Existing members keep their accounts when their roles change, and active sessions in that workspace are revoked. The last workspace admin cannot be demoted.
+
+Platform-wide administration is a separate, explicit grant; creating a workspace admin does not grant access to other workspaces. From `backend/`, grant or revoke access for an existing login with `../.venv/bin/python -m app.platform_admins grant admin@example.test` or `../.venv/bin/python -m app.platform_admins revoke admin@example.test`. The **Platform administration** page shows registered-user, upload, processing, and correction metadata only. It never returns extracted text or PDF contents. Registration dates are unavailable for accounts created before migration `0017`.
 
 > Share invitations through an address the recipient can reach. A Cloud Desktop loopback link works on that Cloud machine.
 
@@ -294,13 +294,13 @@ Use your configured local PostgreSQL credentials if you changed the example valu
 
 Save a comparison for each invoice billed against the same purchase order version. Open the latest comparison and scroll to **Cumulative PO billing** to see ordered, previously billed, current, total, remaining, and excess quantities for each line. For example, bills of 40, 35, and 30 against 100 ordered show 105 billed and a 5-unit discrepancy on the third comparison. The table is a snapshot from when the comparison was saved. Comparisons saved before migration 0011 retain their original findings.
 
-Open **Review queue** and select a pending case. An admin or analyst can assign a finance reviewer and set a due date. Use **My cases**, **Unassigned**, and **Overdue** to find work. A finance reviewer can send an analyst a question with an invoice or PO citation from a saved finding. The addressed analyst finds open questions under **Questions for me**. The case keeps the question, response, identities, timestamps, and the link to the exact document version and page.
+Open **Review queue** and select a pending case. An admin or public user can assign a workspace admin and set a due date. Use **My cases**, **Unassigned**, and **Overdue** to find work. An admin can send a public user a question with an invoice or PO citation from a saved finding. The addressed public user finds open questions under **Questions for me**. The case keeps the question, response, identities, timestamps, and the link to the exact document version and page.
 
 ## Finance reconciliation
 
 On a processed invoice or purchase order, open **Correct extracted data or view history**, choose the line, and edit its quantity, SKU, or unit price. Save a reason. The original extraction and source page remain available, and the correction history records who changed each value and when. New comparisons use the corrected values. Printed totals remain as extracted from the PDF.
 
-To include delivery evidence, open an invoice and choose **Compare with PO**, select the PO, and enable **Include a goods receipt**. Enter the receipt reference, date, and cumulative delivered quantity for each PO line in that line's unit of measure. The saved three-way comparison shows ordered, billed, and received quantities. Billing above recorded delivery creates a review finding. Receipt quantities are entered by the analyst from the goods receipt.
+To include delivery evidence, open an invoice and choose **Compare with PO**, select the PO, and enable **Include a goods receipt**. Enter the receipt reference, date, and cumulative delivered quantity for each PO line in that line's unit of measure. The saved three-way comparison shows ordered, billed, and received quantities. Billing above recorded delivery creates a review finding. Receipt quantities are entered by a public user from the goods receipt.
 
 Choose **Export CSV** on a saved comparison to download its findings, source-page references, finance decisions available at export time, and receipt quantities when present.
 

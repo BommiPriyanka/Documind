@@ -27,7 +27,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Create a local DocuMind account")
     parser.add_argument("email")
     parser.add_argument("organization")
-    parser.add_argument("--role", choices=["admin", "analyst", "reviewer", "viewer"], default="analyst")
+    parser.add_argument("--role", choices=["admin", "public"], default="public")
     args = parser.parse_args()
     password = getpass("Password (at least 12 characters): ")
     if len(password) < 12:

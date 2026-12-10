@@ -22,15 +22,22 @@ organizations = Table(
     Column("personal", Boolean, nullable=False, server_default=false()),
 )
 users = Table("users", metadata, key(), Column("email", Text, unique=True, nullable=False),
-              Column("password_hash", Text, nullable=False), Column("login_email", Text))
+              Column("password_hash", Text, nullable=False), Column("login_email", Text),
+              Column("created_at", DateTime(timezone=True), nullable=True, server_default=func.now()))
+Index("ix_users_created_at", users.c.created_at)
 Index("uq_users_login_email_lower", func.lower(users.c.login_email), unique=True,
       postgresql_where=users.c.login_email.is_not(None))
+platform_admins = Table(
+    "platform_admins", metadata,
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    created(),
+)
 memberships = Table(
     "memberships", metadata,
     Column("organization_id", ForeignKey("organizations.id"), primary_key=True),
     Column("user_id", ForeignKey("users.id"), primary_key=True),
     Column("role", Text, nullable=False),
-    CheckConstraint("role IN ('admin', 'analyst', 'reviewer', 'viewer')", name="membership_role"),
+    CheckConstraint("role IN ('admin', 'public')", name="membership_role"),
 )
 sessions = Table(
     "sessions", metadata, Column("token_hash", String(64), primary_key=True),
@@ -49,16 +56,21 @@ documents = Table(
     ForeignKeyConstraint(["organization_id", "uploader_id"],
                          ["memberships.organization_id", "memberships.user_id"]),
 )
+Index("ix_documents_uploader_id", documents.c.uploader_id)
 versions = Table(
     "document_versions", metadata, key(), Column("document_id", BigInteger, nullable=False),
-    Column("organization_id", BigInteger, nullable=False),
+    Column("organization_id", BigInteger, nullable=False), Column("uploader_id", BigInteger, nullable=False),
     Column("version", Integer, nullable=False), Column("filename", Text, nullable=False),
     Column("storage_key", Text, unique=True, nullable=False), Column("sha256", String(64), nullable=False),
     Column("size_bytes", BigInteger, nullable=False), Column("page_count", Integer, nullable=False), created(),
     ForeignKeyConstraint(["document_id", "organization_id"], ["documents.id", "documents.organization_id"]),
+    ForeignKeyConstraint(["organization_id", "uploader_id"],
+                         ["memberships.organization_id", "memberships.user_id"],
+                         name="document_version_uploader_membership"),
     UniqueConstraint("document_id", "version"), UniqueConstraint("organization_id", "sha256"),
     UniqueConstraint("id", "organization_id", name="document_version_tenant"),
 )
+Index("ix_document_versions_uploader_id", versions.c.uploader_id)
 pages = Table(
     "document_pages", metadata, Column("version_id", ForeignKey("document_versions.id"), primary_key=True),
     Column("page_number", Integer, primary_key=True), Column("text", Text, nullable=False),
@@ -153,6 +165,7 @@ field_corrections = Table(
                          ["memberships.organization_id", "memberships.user_id"]),
     UniqueConstraint("organization_id", "operation_id", name="unique_correction_operation"),
     Index("ix_corrections_version_field", "version_id", "field", "id"),
+    Index("ix_field_corrections_actor_id", "actor_id"),
 )
 
 audit_events = Table(
@@ -302,7 +315,7 @@ workspace_invitations = Table(
     Column("token_hash", String(64), nullable=False, unique=True),
     Column("expires_at", DateTime(timezone=True), nullable=False),
     Column("accepted_at", DateTime(timezone=True)), Column("revoked_at", DateTime(timezone=True)),
-    CheckConstraint("role IN ('admin', 'analyst', 'reviewer', 'viewer')", name="invitation_role"),
+    CheckConstraint("role IN ('admin', 'public')", name="invitation_role"),
     ForeignKeyConstraint(["organization_id", "created_by"], ["memberships.organization_id", "memberships.user_id"]),
     Index("ix_workspace_invitations_org_email", "organization_id", "email"),
 )

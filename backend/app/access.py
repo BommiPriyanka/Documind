@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from .accounts import passwords
 from .models import memberships, organizations, sessions, users, workspace_access_events, workspace_invitations
 
-Role = Literal["admin", "analyst", "reviewer", "viewer"]
+Role = Literal["admin", "public"]
 INVITE_LIFETIME = timedelta(hours=24)
 EMAIL = re.compile(r"[^@\s\x00-\x1f]+@[^@\s\x00-\x1f.]+(?:\.[^@\s\x00-\x1f.]+)+")
 

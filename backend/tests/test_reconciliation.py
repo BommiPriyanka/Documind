@@ -21,11 +21,12 @@ def test_corrected_line_receipt_and_tenant_scoped_csv():
     headers = {"X-DocuMind-Request": "1"}
     with TestClient(app, headers=headers) as analyst, TestClient(app, headers=headers) as reviewer, \
             TestClient(app, headers=headers) as outside:
-        for client, role, organization in (
-            (analyst, "analyst", "Reconciliation"), (reviewer, "reviewer", "Reconciliation"),
-            (outside, "viewer", "Outside Reconciliation"),
+        for client, role, organization, username in (
+            (analyst, "public", "Reconciliation", "analyst"),
+            (reviewer, "admin", "Reconciliation", "admin"),
+            (outside, "public", "Outside Reconciliation", "outside"),
         ):
-            email = f"reconciliation-{role}@example.test"
+            email = f"reconciliation-{username}@example.test"
             create_account(email, password, organization, role)
             assert sign_in(client, {"email": email, "password": password}).status_code == 200
         po = upload(analyst, "purchase_order", "Purchase order PO-REC-1\nVendor: Example Supplies\n"
@@ -43,7 +44,6 @@ def test_corrected_line_receipt_and_tenant_scoped_csv():
         correction = {"operation_id": str(uuid4()), "field": "quantity", "value": "9",
                       "line_position": item["position"], "expected_line_key": item["line_key"],
                       "reason": "Verified nine units with the supplier."}
-        assert reviewer.post(correction_path, json=correction).status_code == 403
         assert analyst.post(correction_path, json={**correction, "expected_line_key": "0" * 64}).status_code == 409
         corrected = analyst.post(correction_path, json=correction)
         assert corrected.status_code == 201, corrected.text

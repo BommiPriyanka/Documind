@@ -1,10 +1,47 @@
+from pathlib import Path
+import shutil
 from datetime import date
 from decimal import Decimal
 
 import pymupdf
+import pytest
 
-from app.ingestion import digital_pages
+from app.ingestion import digital_pages, extract_page, image_set_to_pdf, ocr_pages, validate_pdf
 from app.extraction import extract, parse_amount
+
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
+
+
+@pytest.mark.parametrize(("filename", "kind", "method", "number", "total", "quantity", "page_count"), [
+    ("INV-1001-digital.pdf", "invoice", "native", "INV-1001", Decimal("12000"), Decimal("12"), 2),
+    ("PO-9001-scanned.pdf", "purchase_order", "ocr", "PO-9001", Decimal("10000"), Decimal("10"), 1),
+])
+def test_local_invoice_and_purchase_order_extraction_baseline(
+    filename, kind, method, number, total, quantity, page_count,
+):
+    if method == "ocr" and shutil.which("tesseract") is None:
+        pytest.skip("Tesseract is required for the scanned purchase-order fixture.")
+    rows = []
+    with pymupdf.open(FIXTURES / filename) as pdf:
+        for page in pdf:
+            text, actual_method, warning = extract_page(page)
+            rows.append({
+                "page_number": page.number + 1, "text": text,
+                "method": actual_method, "warning": warning,
+            })
+
+    fields, evidence, items = extract(kind, rows)
+    assert len(rows) == page_count
+    assert rows[0]["method"] == method
+    assert rows[0]["warning"] is None
+    assert fields["document_number"] == number
+    assert fields["vendor"] == "Northfield Office Supplies"
+    assert fields["printed_total"] == total
+    assert fields["currency"] == "INR"
+    assert items[0]["description"] == "keyboards"
+    assert items[0]["quantity"] == quantity
+    assert items[0]["unit_price"] == Decimal("1000")
+    assert all(item["method"] == method for item in evidence)
 
 
 def test_total_mismatch_keeps_printed_amount_and_page_evidence():
@@ -139,6 +176,40 @@ def test_invoice_number_below_tabular_header_in_digital_pdf():
     assert citation["page_number"] == 1
     assert "INVOICE NUMBER" in citation["source_text"]
     assert citation["source_text"] in rows[0]["text"]
+
+
+def test_jpeg_and_png_batch_becomes_a_limited_multi_page_pdf():
+    images = []
+    for extension, label in (("png", "First page"), ("jpeg", "Second page")):
+        with pymupdf.open() as source:
+            page = source.new_page()
+            page.insert_text((50, 80), label, fontsize=24)
+            images.append((f"{label}.{extension}", page.get_pixmap(matrix=pymupdf.Matrix(2, 2)).tobytes(extension)))
+
+    data = image_set_to_pdf(images, max_pages=2)
+    assert validate_pdf(data, max_pages=2) == 2
+    with pytest.raises(ValueError, match="1 to 1 pages"):
+        image_set_to_pdf(images, max_pages=1)
+    with pytest.raises(ValueError, match="JPEG or PNG"):
+        image_set_to_pdf([("unsupported.gif", b"image")])
+
+
+def test_image_batch_pages_use_local_ocr():
+    if shutil.which("tesseract") is None:
+        pytest.skip("Tesseract is required for local image OCR.")
+    images = []
+    for extension, number in (("png", "INV-IMAGE-1001"), ("jpeg", "INV-IMAGE-1002")):
+        with pymupdf.open() as source:
+            page = source.new_page()
+            page.insert_text((50, 80), f"Invoice Number: {number}", fontsize=28)
+            images.append((f"{number}.{extension}", page.get_pixmap(matrix=pymupdf.Matrix(3, 3)).tobytes(extension)))
+
+    rows = ocr_pages(image_set_to_pdf(images))
+    assert len(rows) == 2
+    assert [row["method"] for row in rows] == ["ocr", "ocr"]
+    assert all(row["warning"] is None for row in rows)
+    assert "INV-IMAGE-1001" in rows[0]["text"]
+    assert "INV-IMAGE-1002" in rows[1]["text"]
 
 
 def test_invoice_number_table_does_not_take_value_from_misaligned_row():

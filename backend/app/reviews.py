@@ -75,8 +75,8 @@ def record_decision(db, current, identifier, body, request_id):
     role = db.scalar(select(memberships.c.role).where(
         memberships.c.organization_id == org, memberships.c.user_id == current["user_id"],
     ).with_for_update(read=True))
-    if role != "reviewer":
-        raise HTTPException(403, "Only a finance reviewer can record a decision.")
+    if role != "admin":
+        raise HTTPException(403, "Only a workspace admin can record a decision.")
     case = db.execute(review_cases.select().where(
         review_cases.c.id == identifier, review_cases.c.organization_id == org,
     ).with_for_update()).mappings().first()
@@ -96,7 +96,7 @@ def record_decision(db, current, identifier, body, request_id):
             raise HTTPException(409, "This decision request identifier has already been used.")
         return saved_case(db, org, case["comparison_id"])
     if case["status"] != "pending":
-        raise HTTPException(409, "A finance reviewer has already decided this case.")
+        raise HTTPException(409, "A workspace admin has already decided this case.")
     decision_id = db.scalar(insert(review_decisions).values(
         organization_id=org, case_id=identifier, reviewer_id=current["user_id"],
         operation_id=operation, decision=body.decision, reason=reason,
@@ -151,7 +151,7 @@ def participants(db, org, identifier):
     return [dict(row) for row in db.execute(
         select(users.c.id, users.c.email, memberships.c.role)
         .select_from(memberships.join(users, users.c.id == memberships.c.user_id))
-        .where(memberships.c.organization_id == org, memberships.c.role.in_(("reviewer", "analyst")))
+        .where(memberships.c.organization_id == org, memberships.c.role.in_(("admin", "public")))
         .order_by(users.c.email)
     ).mappings()]
 
@@ -165,7 +165,7 @@ def review_audit(db, current, case, event, entry_id, request_id):
 def assign_case(db, current, identifier, body, request_id):
     org = current["organization_id"]
     if body.assigned_to is not None:
-        require_role(db, org, body.assigned_to, "reviewer", 422)
+        require_role(db, org, body.assigned_to, "admin", 422)
     case = locked_case(db, org, identifier)
     if case["status"] != "pending":
         raise HTTPException(409, "Only pending cases can be assigned.")
@@ -185,8 +185,8 @@ def review_text(value):
 
 def ask_analyst(db, current, identifier, body, request_id):
     org, user = current["organization_id"], current["user_id"]
-    require_role(db, org, user, "reviewer")
-    require_role(db, org, body.analyst_id, "analyst", 422)
+    require_role(db, org, user, "admin")
+    require_role(db, org, body.analyst_id, "public", 422)
     case = locked_case(db, org, identifier)
     result = db.execute(select(matching_results.c.invoice, matching_results.c.purchase_order,
                                matching_discrepancies.c.detail)
@@ -220,7 +220,7 @@ def ask_analyst(db, current, identifier, body, request_id):
 
 def answer_question(db, current, identifier, question_id, body, request_id):
     org, user = current["organization_id"], current["user_id"]
-    require_role(db, org, user, "analyst")
+    require_role(db, org, user, "public")
     case = locked_case(db, org, identifier)
     question = db.execute(select(review_questions).where(review_questions.c.organization_id == org,
                           review_questions.c.case_id == identifier, review_questions.c.id == question_id))

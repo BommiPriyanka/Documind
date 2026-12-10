@@ -45,7 +45,7 @@ def test_hosted_upload_processes_digital_text_and_protects_original(monkeypatch)
         with TestClient(app, headers=headers) as analyst, TestClient(app, headers=headers) as other:
             for client, name in ((analyst, "Owner"), (other, "Other")):
                 auth = {"email": f"hosted-{name.lower()}@example.test", "password": "synthetic-upload-only"}
-                create_account(auth["email"], auth["password"], "Hosted Test " + name, "analyst")
+                create_account(auth["email"], auth["password"], "Hosted Test " + name, "public")
                 assert sign_in(client, auth).status_code == 200
 
             def upload(fixture, kind):
@@ -102,3 +102,34 @@ def test_hosted_upload_processes_digital_text_and_protects_original(monkeypatch)
             assert refreshed.status_code == 200, refreshed.text
             items = analyst.get(mixed_path).json()["extraction"]["items"]
             assert [item["unit_of_measure"] for item in items] == ["hour", None]
+
+            images = []
+            for extension, number in (("png", "INV-IMAGE-1001"), ("jpeg", "INV-IMAGE-1002")):
+                with pymupdf.open() as source:
+                    page = source.new_page()
+                    page.insert_text((50, 80), f"Invoice Number: {number}", fontsize=28)
+                    images.append((f"{number}.{extension}",
+                                   page.get_pixmap(matrix=pymupdf.Matrix(3, 3)).tobytes(extension),
+                                   f"image/{'png' if extension == 'png' else 'jpeg'}"))
+            response = analyst.post("/api/v1/documents", data={"kind": "invoice"},
+                                    files=[("file", image) for image in images])
+            assert response.status_code == 201, response.text
+            image_record = response.json()
+            image_path = f"/api/v1/documents/{image_record['id']}"
+            image_detail = analyst.get(image_path).json()
+            assert image_record["status"] == "ready"
+            assert len(image_detail["pages"]) == 2
+            assert [page["method"] for page in image_detail["pages"]] == ["ocr", "ocr"]
+            assert "INV-IMAGE-1001" in image_detail["pages"][0]["text"]
+            assert "INV-IMAGE-1002" in image_detail["pages"][1]["text"]
+            revision = analyst.post(f"{image_path}/versions", files=[("file", images[0])])
+            assert revision.status_code == 201, revision.text
+            latest = analyst.get(image_path).json()
+            assert latest["version"] == 2
+            assert len(latest["pages"]) == 1
+            assert latest["pages"][0]["method"] == "ocr"
+            mixed = analyst.post("/api/v1/documents", data={"kind": "invoice"}, files=[
+                ("file", ("invoice.pdf", (FIXTURES / "INV-1001-digital.pdf").read_bytes(), "application/pdf")),
+                ("file", images[0]),
+            ])
+            assert mixed.status_code == 422

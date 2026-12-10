@@ -54,7 +54,7 @@ export function Overview({ canUpload }: { canUpload: boolean }) {
 
   return <>
     <header className="page-heading"><div><h1>Overview</h1><p>Document processing and finance review</p></div>
-      {canUpload && <DetailLink to="/upload" className="button"><CloudUpload size={17} aria-hidden="true" />Upload PDF</DetailLink>}</header>
+      {canUpload && <DetailLink to="/upload" className="button"><CloudUpload size={17} aria-hidden="true" />Upload document</DetailLink>}</header>
     {counts.isPending && <p role="status">Loading workspace counts…</p>}
     {counts.error && <p role="alert" className="error">{message(counts.error)}</p>}
     {counts.data && <div className="overview-metrics">
@@ -145,7 +145,7 @@ export function ReviewQueue() {
       {queue.error && <p role="alert" className="error">{message(queue.error)}</p>}
       {queue.data?.items.length === 0 && <p>{status === 'pending' ? 'No cases awaiting review.' : 'No cases in this view.'}</p>}
       {!!queue.data?.items.length && <div className="table-wrap"><table>
-        <thead><tr><th>Invoice</th><th>Purchase order</th><th>Finding</th><th>Review status</th><th>Reviewer</th><th>Due date</th><th>Queued</th></tr></thead>
+        <thead><tr><th>Invoice</th><th>Purchase order</th><th>Finding</th><th>Review status</th><th>Decision maker</th><th>Due date</th><th>Queued</th></tr></thead>
         <tbody>{queue.data.items.map(item => <tr key={item.id}>
           <td><DetailLink to={'/matching/' + item.comparison_id + '?from=reviews'}>{item.invoice_filename}</DetailLink></td>
           <td>{item.po_filename}</td><td>{typeLabels[item.outcome]}</td>
@@ -232,7 +232,7 @@ export function ReviewPanel({ comparisonId, canRequest, canDecide, analystEmail,
         </select></label>
         <label>Reason<textarea name="reason" rows={3} maxLength={1000} required /></label>
         <button disabled={busy}>{busy ? 'Recording…' : 'Record decision'}</button>
-      </form> : <p>A finance reviewer can record a decision after checking the evidence.</p>)}
+      </form> : <p>A workspace admin can record a decision after checking the evidence.</p>)}
       {!!caseData.decisions.length && <ul className="decision-history">
         {caseData.decisions.map(decision => <li key={decision.id}>
           <strong>{statusLabels[decision.decision]}</strong>

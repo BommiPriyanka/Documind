@@ -29,7 +29,7 @@ def test_missing_po_retry_cancel_concurrent_claim_and_rollback(monkeypatch):
     if not engine.url.database.startswith("documind_test_"):
         pytest.skip("Select a fresh migrated documind_test_* PostgreSQL database.")
     auth = {"email": "workflow@example.test", "password": "synthetic-workflow-only"}
-    create_account(auth["email"], auth["password"], "Workflow Tests", "analyst")
+    create_account(auth["email"], auth["password"], "Workflow Tests", "public")
     with TestClient(app, headers={"X-DocuMind-Request": "1"}) as client:
         assert sign_in(client, auth).status_code == 200
         version = upload(client, "invoice", "Invoice INV-WF-9\nVendor: Example Supplies\n"
@@ -110,7 +110,7 @@ def test_hosted_workflow_reaches_review_and_completes_without_worker(monkeypatch
     organization = str(uuid4())
     headers = {"X-DocuMind-Request": "1"}
     with TestClient(app, headers=headers) as analyst, TestClient(app, headers=headers) as reviewer:
-        for client, role in ((analyst, "analyst"), (reviewer, "reviewer")):
+        for client, role in ((analyst, "public"), (reviewer, "admin")):
             auth = {"email": f"{uuid4()}@example.test", "password": "synthetic-workflow-only"}
             create_account(auth["email"], auth["password"], organization, role)
             assert client.post("/api/v1/auth/sign-in", json=auth).status_code == 200

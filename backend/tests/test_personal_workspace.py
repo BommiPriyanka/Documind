@@ -29,7 +29,7 @@ def test_public_accounts_are_isolated_from_each_other_and_team_features(monkeypa
             assert target.post("/api/v1/auth/sign-up", json=account).status_code == 201
             assert sign_in(target, {"email": username, "password": credentials["password"]}).status_code == 200
             session = target.get("/api/v1/auth/me").json()
-            assert session["personal"] is True and session["role"] == "analyst"
+            assert session["personal"] is True and session["role"] == "public"
         assert first.post("/api/v1/auth/sign-up", json=credentials).status_code == 409
 
         invoice = upload(first, "invoice", "Invoice INV-PUBLIC-1\nVendor: Sample Supplies\n"

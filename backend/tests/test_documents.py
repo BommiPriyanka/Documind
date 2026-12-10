@@ -33,9 +33,9 @@ def test_validation_rejects_empty_corrupt_and_encrypted_pdf():
 def test_persisted_upload_worker_and_tenant_boundaries(monkeypatch):
     if not engine.url.database.startswith("documind_test_"):
         pytest.skip("Select a fresh migrated documind_test_* PostgreSQL database.")
-    create_account("alpha@example.test", PASSWORD, "Alpha", "analyst")
-    create_account("beta@example.test", PASSWORD, "Beta", "analyst")
-    create_account("viewer@example.test", PASSWORD, "Alpha", "viewer")
+    create_account("alpha@example.test", PASSWORD, "Alpha", "public")
+    create_account("beta@example.test", PASSWORD, "Beta", "public")
+    create_account("viewer@example.test", PASSWORD, "Alpha", "public")
     with TestClient(app, headers=HEADERS) as analyst, TestClient(app, headers=HEADERS) as other, \
             TestClient(app, headers=HEADERS) as viewer:
         assert analyst.get("/api/v1/ready").json() == {"status": "ready"}
@@ -53,13 +53,12 @@ def test_persisted_upload_worker_and_tenant_boundaries(monkeypatch):
         for name, kind, method, page_number, expected in samples:
             path = FIXTURES / name
             payload = {"file": (name, path.read_bytes(), "application/pdf")}
-            denied = viewer.post("/api/v1/documents", data={"kind": kind}, files=payload)
-            assert denied.status_code == 403
-            response = analyst.post("/api/v1/documents", data={"kind": kind}, files=payload)
+            uploader, other_public = (viewer, analyst) if kind == "invoice" else (analyst, viewer)
+            response = uploader.post("/api/v1/documents", data={"kind": kind}, files=payload)
             assert response.status_code == 201, response.text
             record = response.json()
             assert record["status"] == "queued"
-            assert analyst.post("/api/v1/documents", data={"kind": kind}, files=payload).status_code == 409
+            assert other_public.post("/api/v1/documents", data={"kind": kind}, files=payload).status_code == 409
             documents.append((record["id"], path, method, page_number, expected))
 
         assert run_one_job()
@@ -114,11 +113,11 @@ def test_persisted_upload_worker_and_tenant_boundaries(monkeypatch):
         assert options["items"][0]["reference_matches"]
         payload = {"invoice_version_id": options["invoice_version_id"],
                    "po_version_id": options["items"][0]["version_id"]}
-        assert viewer.post("/api/v1/matching", json=payload).status_code == 403
         assert other.post("/api/v1/matching", json=payload).status_code == 404
-        response = analyst.post("/api/v1/matching", json=payload)
+        response = viewer.post("/api/v1/matching", json=payload)
         assert response.status_code == 201, response.text
         comparison = response.json()
+        assert analyst.post("/api/v1/matching", json=payload).json()["id"] == comparison["id"]
         assert comparison["outcome"] == "discrepancy"
         findings = {row["field"]: row for row in comparison["findings"]}
         assert findings["printed_total"]["delta"] == "2000"
@@ -137,7 +136,7 @@ def test_persisted_upload_worker_and_tenant_boundaries(monkeypatch):
         assert run_one_workflow()
         completed = viewer.get(workflow_path).json()
         assert completed["state"] == "COMPLETED"
-        assert completed["review"]["decisions"][0]["reviewer_email"] == "finance@example.test"
+        assert completed["review"]["decisions"][0]["reviewer_email"] == "admin@example.test"
         verify_rag(analyst, viewer, other, invoice_id, payload, comparison, monkeypatch)
         verify_integrity(analyst, viewer, other, invoice_id, payload, comparison, monkeypatch)
         recorded = viewer.get(f"/api/v1/matching/{comparison['id']}/review").json()
@@ -168,17 +167,16 @@ def verify_integrity(analyst, viewer, other, invoice_id, payload, original_compa
         "operation_id": str(uuid4()), "field": "printed_total", "value": "11950",
         "reason": "Verified against the synthetic source.",
     }
-    assert viewer.post(correction_path, json=correction).status_code == 403
     assert other.post(correction_path, json=correction).status_code == 404
-    result = analyst.post(correction_path, json=correction)
+    result = viewer.post(correction_path, json=correction)
     assert result.status_code == 201, result.text
-    assert analyst.post(correction_path, json=correction).json() == result.json()
-    assert analyst.post(correction_path, json={**correction, "value": "1"}).status_code == 409
+    assert viewer.post(correction_path, json=correction).json() == result.json()
+    assert viewer.post(correction_path, json={**correction, "value": "1"}).status_code == 409
     current = viewer.get(document_path).json()
     assert current["extraction"]["fields"]["printed_total"] == "12000.0000"
     assert current["extraction"]["effective_fields"]["printed_total"] == "11950.0000"
     event, = current["corrections"]
-    assert event["actor_email"] == "alpha@example.test"
+    assert event["actor_email"] == "viewer@example.test"
     assert event["original_evidence"]["page_number"] == 2
 
     changed = analyst.post("/api/v1/matching", json=payload).json()
@@ -193,12 +191,11 @@ def verify_integrity(analyst, viewer, other, invoice_id, payload, original_compa
         revised = pdf.tobytes()
     upload = {"file": ("revised.pdf", revised, "application/pdf")}
     assert other.post(document_path + "/versions", files=upload).status_code == 404
-    assert viewer.post(document_path + "/versions", files=upload).status_code == 403
-    result = analyst.post(document_path + "/versions", files=upload)
+    result = viewer.post(document_path + "/versions", files=upload)
     assert result.status_code == 201, result.text
     version_id = result.json()["version_id"]
     assert result.json()["version"] == 2
-    duplicate = analyst.post(document_path + "/versions", files=upload)
+    duplicate = viewer.post(document_path + "/versions", files=upload)
     assert duplicate.status_code == 409
     assert duplicate.json()["version_id"] == version_id
 
@@ -253,17 +250,17 @@ def verify_integrity(analyst, viewer, other, invoice_id, payload, original_compa
     assert [row["action"] for row in activity].count("field_corrected") == 1
     revision = next(row for row in activity if row["action"] == "revision_uploaded")
     assert revision["request_id"] == result.headers["X-Request-ID"]
-    assert revision["actor_email"] == "alpha@example.test"
+    assert revision["actor_email"] == "viewer@example.test"
     assert analyst.get(f"/api/v1/matching/{original_comparison['id']}").json() == original_comparison
 
 
 def verify_review(analyst, viewer, invoice_id, comparison):
-    create_account("finance@example.test", PASSWORD, "Alpha", "reviewer")
+    create_account("finance@example.test", PASSWORD, "Alpha", "public")
     create_account("admin@example.test", PASSWORD, "Alpha", "admin")
-    create_account("outside-finance@example.test", PASSWORD, "Beta", "reviewer")
-    with TestClient(app, headers=HEADERS) as reviewer, TestClient(app, headers=HEADERS) as outside, \
+    create_account("outside-finance@example.test", PASSWORD, "Beta", "public")
+    with TestClient(app, headers=HEADERS) as public_colleague, TestClient(app, headers=HEADERS) as outside, \
             TestClient(app, headers=HEADERS) as admin:
-        for client, name in ((reviewer, "finance"), (outside, "outside-finance"), (admin, "admin")):
+        for client, name in ((public_colleague, "finance"), (outside, "outside-finance"), (admin, "admin")):
             assert sign_in(client, {
                 "email": f"{name}@example.test", "password": PASSWORD,
             }).status_code == 200
@@ -281,38 +278,39 @@ def verify_review(analyst, viewer, invoice_id, comparison):
         assert analyst.get("/api/v1/documents", params={"q": "%"}).json()["items"] == []
 
         path = f"/api/v1/matching/{comparison['id']}/review"
-        case = reviewer.get(path).json()
+        case = public_colleague.get(path).json()
         assert case["status"] == "pending"
-        assert reviewer.get("/api/v1/reviews").json()["items"][0]["id"] == case["id"]
+        assert public_colleague.get("/api/v1/reviews").json()["items"][0]["id"] == case["id"]
         assert analyst.post(path).json()["id"] == case["id"]
-        assert viewer.post(path).status_code == 403
+        assert viewer.post(path).json()["id"] == case["id"]
         assert outside.get(path).status_code == 404
         case_path = f"/api/v1/reviews/{case['id']}"
-        people = reviewer.get(case_path + "/participants").json()
-        reviewer_id = next(person["id"] for person in people if person["role"] == "reviewer")
-        analyst_id = next(person["id"] for person in people if person["role"] == "analyst")
-        assignment = {"assigned_to": reviewer_id, "due_date": "2026-12-01"}
+        people = public_colleague.get(case_path + "/participants").json()
+        admin_id = next(person["id"] for person in people if person["email"] == "admin@example.test")
+        analyst_id = next(person["id"] for person in people if person["email"] == "alpha@example.test")
+        assignment = {"assigned_to": admin_id, "due_date": "2026-12-01"}
         assert viewer.patch(case_path + "/assignment", json=assignment).status_code == 403
-        assert analyst.patch(case_path + "/assignment", json={**assignment, "assigned_to": analyst_id}).status_code == 422
+        assert analyst.patch(case_path + "/assignment", json=assignment).status_code == 403
+        assert admin.patch(case_path + "/assignment", json={**assignment, "assigned_to": analyst_id}).status_code == 422
         assigned = admin.patch(case_path + "/assignment", json=assignment)
         assert assigned.status_code == 200, assigned.text
-        assert assigned.json()["assigned_email"] == "finance@example.test"
-        assert reviewer.get("/api/v1/reviews?assignment=mine").json()["items"][0]["id"] == case["id"]
-        assert reviewer.get("/api/v1/reviews?assignment=overdue&today=2026-12-02").json()["items"][0]["id"] == case["id"]
-        assert reviewer.get("/api/v1/reviews?assignment=unassigned").json()["items"] == []
+        assert assigned.json()["assigned_email"] == "admin@example.test"
+        assert admin.get("/api/v1/reviews?assignment=mine").json()["items"][0]["id"] == case["id"]
+        assert admin.get("/api/v1/reviews?assignment=overdue&today=2026-12-02").json()["items"][0]["id"] == case["id"]
+        assert admin.get("/api/v1/reviews?assignment=unassigned").json()["items"] == []
 
         finding = next(row for row in comparison["findings"] if row["field"] == "quantity")
         question = {"analyst_id": analyst_id, "finding_position": finding["position"], "side": "invoice",
                     "question": "Can you confirm the additional keyboards?", "operation_id": str(uuid4())}
-        assert analyst.post(case_path + "/questions", json=question).status_code == 403
+        assert public_colleague.post(case_path + "/questions", json=question).status_code == 403
         assert outside.get(case_path + "/participants").status_code == 404
-        asked = reviewer.post(case_path + "/questions", json=question)
+        asked = admin.post(case_path + "/questions", json=question)
         assert asked.status_code == 201, asked.text
         entry, = asked.json()["questions"]
         assert entry["citation"]["document_id"] == invoice_id
         assert entry["citation"]["version_id"] == comparison["invoice"]["version_id"]
         assert entry["citation"]["page"] == finding["invoice_source"]["page_number"]
-        assert reviewer.post(case_path + "/questions", json=question).json()["questions"] == [entry]
+        assert admin.post(case_path + "/questions", json=question).json()["questions"] == [entry]
         assert analyst.get("/api/v1/reviews?assignment=questions").json()["items"][0]["id"] == case["id"]
         answer_path = case_path + f"/questions/{entry['id']}/answer"
         answer = {"answer": "The invoice contains twelve keyboards."}
@@ -321,7 +319,7 @@ def verify_review(analyst, viewer, invoice_id, comparison):
         assert answered.status_code == 200, answered.text
         assert answered.json()["questions"][0]["answer"] == answer["answer"]
         assert analyst.post(answer_path, json=answer).json() == answered.json()
-        assert reviewer.get(path).json()["questions"] == answered.json()["questions"]
+        assert admin.get(path).json()["questions"] == answered.json()["questions"]
         assert analyst.get("/api/v1/reviews?assignment=questions").json()["items"] == []
 
         decision_path = f"/api/v1/reviews/{case['id']}/decision"
@@ -330,27 +328,27 @@ def verify_review(analyst, viewer, invoice_id, comparison):
             "reason": "Resolve the two additional keyboards.",
         }
         assert analyst.post(decision_path, json=decision).status_code == 403
-        assert admin.post(decision_path, json=decision).status_code == 403
+        assert public_colleague.post(decision_path, json=decision).status_code == 403
         assert viewer.post(decision_path, json=decision).status_code == 403
         assert outside.post(decision_path, json=decision).status_code == 404
 
-        response = reviewer.post(decision_path, json=decision)
+        response = admin.post(decision_path, json=decision)
         assert response.status_code == 201, response.text
         saved = response.json()
         assert saved["status"] == "correction_requested"
         [record] = saved["decisions"]
-        assert record["reviewer_email"] == "finance@example.test"
+        assert record["reviewer_email"] == "admin@example.test"
         assert record["reason"] == decision["reason"]
-        assert reviewer.post(decision_path, json=decision).json() == saved
-        assert reviewer.post(decision_path, json={**decision, "operation_id": str(uuid4())}).status_code == 409
+        assert admin.post(decision_path, json=decision).json() == saved
+        assert admin.post(decision_path, json={**decision, "operation_id": str(uuid4())}).status_code == 409
         assert viewer.get(path).json() == saved
-        assert reviewer.get("/api/v1/reviews").json()["items"] == []
-        assert reviewer.get("/api/v1/reviews", params={"status": "closed"}).json()["items"][0]["id"] == case["id"]
-        assert reviewer.get("/api/v1/overview").json()["pending_reviews"] == 0
-        events = reviewer.get(f"/api/v1/documents/{invoice_id}/activity").json()["items"]
+        assert admin.get("/api/v1/reviews").json()["items"] == []
+        assert public_colleague.get("/api/v1/reviews", params={"status": "closed"}).json()["items"][0]["id"] == case["id"]
+        assert admin.get("/api/v1/overview").json()["pending_reviews"] == 0
+        events = public_colleague.get(f"/api/v1/documents/{invoice_id}/activity").json()["items"]
         [audit] = [event for event in events if event["action"] == "review_decided"]
         assert audit["request_id"] == response.headers["X-Request-ID"]
-        assert audit["actor_email"] == "finance@example.test"
+        assert audit["actor_email"] == "admin@example.test"
 
 
 def verify_rag(analyst, viewer, other, invoice_id, payload, comparison, monkeypatch):
@@ -453,10 +451,9 @@ def verify_rag(analyst, viewer, other, invoice_id, payload, comparison, monkeypa
         fallback = viewer.post("/api/v1/rag/search", json={**invoice, "text": "INV-1001 total"}).json()
         assert fallback["retrieval"] == "keyword_fallback"
         assert fallback["hits"][0]["page"] == 2
-        assert viewer.post(f"/api/v1/rag/versions/{original}/reindex").status_code == 403
+        assert viewer.post(f"/api/v1/rag/versions/{original}/reindex").status_code == 202
         assert other.get(f"/api/v1/rag/versions/{original}/status").status_code == 404
         assert other.post(f"/api/v1/rag/versions/{original}/reindex").status_code == 404
-        assert analyst.post(f"/api/v1/rag/versions/{original}/reindex").status_code == 202
         assert indexing.run_one_index_job()
         assert viewer.get(f"/api/v1/rag/versions/{original}/status").json()["status"] == "keyword_only"
 
@@ -465,9 +462,8 @@ def start_demo_workflow(analyst, viewer, other, payload, comparison):
     from app.workflows import run_one_workflow
 
     start = {**payload, "po_version_id": None, "operation_id": str(uuid4())}
-    assert viewer.post("/api/v1/workflows", json=start).status_code == 403
     assert other.post("/api/v1/workflows", json=start).status_code == 404
-    response = analyst.post("/api/v1/workflows", json=start)
+    response = viewer.post("/api/v1/workflows", json=start)
     assert response.status_code == 202, response.text
     identifier = response.json()["id"]
     assert response.json()["state"] == "QUEUED"

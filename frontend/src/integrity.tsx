@@ -73,7 +73,7 @@ export function DocumentHistory({ documentId, versionId, writable }: {
     <summary>Versions and activity</summary>
     {open && <div className="version-grid">
       <section>
-        <h2>PDF versions</h2>
+        <h2>Document versions</h2>
         {versions.isPending && <p role="status">Loading versions…</p>}
         {versions.error && <p className="error" role="alert">{message(versions.error)}</p>}
         <ul>{versions.data?.items.map((version, index) => <li key={version.version_id}>
@@ -84,10 +84,11 @@ export function DocumentHistory({ documentId, versionId, writable }: {
           <small>{time(version.created_at)} · {version.status}</small>
         </li>)}</ul>
         {writable && <form className="integrity-form" onSubmit={upload}>
-          <label>New PDF revision<input name="file" type="file" accept=".pdf,application/pdf" required /></label>
+          <label>New document revision<input name="file" type="file"
+            accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required /></label>
           {error != null && <p role="alert" className="error">{message(error)}</p>}
           {error instanceof RequestError && error.documentId && <Link to={'/documents/' + error.documentId +
-            (error.versionId ? '?version=' + error.versionId : '')}>Open the existing PDF version</Link>}
+            (error.versionId ? '?version=' + error.versionId : '')}>Open the existing document version</Link>}
           <button disabled={saving}>{saving ? 'Uploading…' : 'Upload revision'}</button>
         </form>}
       </section>
