@@ -13,6 +13,7 @@ x-app: &app
     DOCUMIND_SMTP_FROM: "${DOCUMIND_SMTP_FROM:?Set the verified sender address}"
     DOCUMIND_SMTP_USERNAME: "${DOCUMIND_SMTP_USERNAME:-}"
     DOCUMIND_SMTP_PASSWORD: "${DOCUMIND_SMTP_PASSWORD:-}"
+    DOCUMIND_RESEND_API_KEY: "${DOCUMIND_RESEND_API_KEY:-}"
   read_only: true
   tmpfs:
     - /tmp

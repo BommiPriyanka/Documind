@@ -31,7 +31,7 @@ The account command prompts for a password. Start each process in a separate ter
 Open `http://127.0.0.1:5173/` and sign in with the account you created. Check the API with `curl -fsS http://127.0.0.1:8004/api/v1/ready`.
 Each sign-in sends a six-digit verification code to the account email. Local codes are captured by Mailpit at `http://127.0.0.1:8025`; copy the latest code into the sign-in form. If `.env` already existed before this change, add the `DOCUMIND_SMTP_*` settings from `.env.example`.
 
-For hosted email, use an SMTP relay such as Resend: set `DOCUMIND_SMTP_HOST=smtp.resend.com`, port `587`, STARTTLS `1`, username `resend`, the Resend API key as `DOCUMIND_SMTP_PASSWORD`, and a sender address verified with the provider.
+For hosted email on Render, use Resend's HTTPS API instead of SMTP. Free Render services block outbound SMTP ports. Add `DOCUMIND_RESEND_API_KEY` to the backend service environment and set `DOCUMIND_SMTP_FROM` to a sender address on a domain verified with Resend. The API sends over HTTPS; the local SMTP settings above remain for Mailpit.
 
 ### Try the first demo
 
