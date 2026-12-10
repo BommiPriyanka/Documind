@@ -32,6 +32,10 @@ type Doc = {
 type Catalog = { items: Doc[]; has_more: boolean }
 
 const canWrite = (account: Account) => ['admin', 'analyst'].includes(account.role)
+const normalizePageText = (text: string) => text
+  .split(/\r\n|\n|\r/)
+  .map(line => line.replace(/[ \t]+/g, ' ').trim())
+  .join('\n')
 const navigation = [
   { path: '/', label: 'Overview', icon: LayoutDashboard },
   { path: '/documents', label: 'Document library', icon: FileStack },
@@ -372,7 +376,9 @@ function Detail({ account }: { account: Account }) {
   const showText = search.has('page') && search.get('view') !== 'fields'
   const selectedSource = source ?? citation
   const snippet = selectedSource?.page_number === number ? selectedSource.source_text : undefined
-  const match = snippet && page ? page.text.indexOf(snippet) : -1
+  const pageText = page ? normalizePageText(page.text) : ''
+  const normalizedSnippet = snippet ? normalizePageText(snippet) : undefined
+  const match = normalizedSnippet && pageText ? pageText.indexOf(normalizedSnippet) : -1
   function showPage(params: Record<string, string>) {
     setSearch(version ? { ...params, version } : params, { replace: true, state: location.state })
   }
@@ -441,9 +447,9 @@ function Detail({ account }: { account: Account }) {
         {page
           ? <><span className="status">{page.method === 'ocr' ? 'OCR' : 'Native text'}</span>
               {page.warning && <p role="alert" className="error">{page.warning}</p>}
-              {match >= 0 && snippet
-                ? <pre>{page.text.slice(0, match)}<mark>{snippet}</mark>{page.text.slice(match + snippet.length)}</pre>
-                : page.text && <pre>{page.text}</pre>}</>
+              {match >= 0 && normalizedSnippet
+                ? <pre>{pageText.slice(0, match)}<mark>{normalizedSnippet}</mark>{pageText.slice(match + normalizedSnippet.length)}</pre>
+                : pageText && <pre>{pageText}</pre>}</>
           : <p>{data.status === 'queued' ? 'Page text will appear after processing.' : 'No page text is available.'}</p>}
       </> : <>
         <h2>Extracted fields</h2>
