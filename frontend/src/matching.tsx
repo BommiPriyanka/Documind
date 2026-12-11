@@ -160,8 +160,10 @@ export function ComparisonHistory({ canWrite }: { canWrite: boolean }) {
   })
   return <>
     <header><div><h1>Invoice–PO matching</h1>
-      {canWrite && <p>To compare a new pair, open a processed invoice in the <Link to="/documents">document library</Link>.</p>}
-    </div></header>
+      {canWrite && <p>Choose a processed invoice to compare it with a purchase order.</p>}
+    </div>
+      {canWrite && <Link className="button" to="/documents?kind=invoice">Compare invoice with PO</Link>}
+    </header>
     <section className="panel">
       {results.isPending && <p role="status">Loading saved comparisons…</p>}
       {results.error && <p className="error" role="alert">{message(results.error)}</p>}
